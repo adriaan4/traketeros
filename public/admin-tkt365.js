@@ -75,6 +75,7 @@ function render() {
       if (m.auto) acc.push(`<button class="mini" data-a="recalc" data-id="${esc(m.id)}">Recalcular cuotas</button>`);
       acc.push(`<button class="mini danger" data-a="cancel" data-id="${esc(m.id)}">Cancelar</button>`);
     }
+    if (m.estado === 'resuelto') acc.push(`<button class="mini danger" data-a="desresolver" data-id="${esc(m.id)}">Deshacer resolución</button>`);
     if (m.estado === 'cancelado') acc.push(`<button class="mini" data-a="reactivar" data-id="${esc(m.id)}">Reactivar</button>`);
     acc.push(`<button class="mini danger" data-a="borrar" data-id="${esc(m.id)}">Borrar</button>`);
     const ganadores = m.estado === 'resuelto'
@@ -124,14 +125,18 @@ function render() {
 const ESTADO_AP = { pendiente: '🟡 Pendiente', ganada: '🟢 Ganada', perdida: '🔴 Perdida', cancelada: '⚪ Cancelada' };
 const RES_AP = { pendiente: '🟡', ganada: '🟢', perdida: '🔴', anulada: '⚪' };
 
+const OPCIONES_ESTADO = [
+  ['pendiente', '🟡 Pendiente'],
+  ['ganada', '🟢 Ganada (pagar premio)'],
+  ['perdida', '🔴 Perdida'],
+  ['cancelada', '⚪ Anulada (devolver TKT)'],
+  ['auto', '🤖 Automático (según mercados)']
+];
+
 function accionesApuesta(b) {
-  const d = `data-id="${esc(b.id)}" data-n="${esc(b.usuario)}" data-s="${b.stake}" data-p="${b.premioPosible}"`;
-  const out = [];
-  if (b.estado !== 'ganada' && b.estado !== 'cancelada') out.push(`<button class="mini" data-settle="ganada" ${d}>${b.estado === 'perdida' ? 'Corregir: ganada' : 'Ganada'}</button>`);
-  if (b.estado !== 'perdida' && b.estado !== 'cancelada') out.push(`<button class="mini danger" data-settle="perdida" ${d}>${b.estado === 'ganada' ? 'Corregir: perdida' : 'Perdida'}</button>`);
-  if (b.estado === 'pendiente') out.push(`<button class="mini" data-anular="${esc(b.id)}" data-n="${esc(b.usuario)}" data-s="${b.stake}">Anular</button>`);
-  if (b.estado === 'cancelada') out.push(`<button class="mini" data-reabrir="${esc(b.id)}" data-n="${esc(b.usuario)}">Reabrir</button>`);
-  return out.join('');
+  const d = `data-id="${esc(b.id)}" data-n="${esc(b.usuario)}" data-s="${b.stake}" data-p="${b.premioPosible}" data-e="${esc(b.estado)}"`;
+  const ops = OPCIONES_ESTADO.filter(([v]) => v !== b.estado).map(([v, t]) => `<option value="${v}">${t}</option>`).join('');
+  return `<select class="tkt-in" data-estado ${d} aria-label="Cambiar estado"><option value="">Cambiar estado…</option>${ops}</select>`;
 }
 
 function pintarApuestasAdmin() {
@@ -154,6 +159,20 @@ function pintarApuestasAdmin() {
 }
 $('bq').addEventListener('input', () => data && pintarApuestasAdmin());
 $('bEstado').addEventListener('change', () => data && pintarApuestasAdmin());
+
+$('apuestasAdmin').addEventListener('change', async (e) => {
+  const sel = e.target.closest('select[data-estado]');
+  if (!sel || !sel.value) return;
+  const destino = sel.value;
+  const nombre = (OPCIONES_ESTADO.find(([v]) => v === destino) || [, destino])[1];
+  const txt = `¿Cambiar la apuesta de ${sel.dataset.n} (${sel.dataset.e}) a «${nombre}»?\n\nEl saldo se ajusta solo: se retira lo cobrado o devuelto antes y se paga lo que corresponda ahora.`;
+  if (!confirm(txt)) { sel.value = ''; return; }
+  try {
+    const r = await api('/api/tkt365/admin/bets/' + encodeURIComponent(sel.dataset.id) + '/estado', 'POST', { estado: destino });
+    await load();
+    if (destino === 'auto' && r && r.estado) alert('Apuesta en automático: ahora está ' + r.estado + '.');
+  } catch (err) { alert(err.message); sel.value = ''; }
+});
 
 $('apuestasAdmin').addEventListener('click', async (e) => {
   const st = e.target.closest('button[data-settle]');
@@ -419,6 +438,12 @@ async function accion(a, id) {
         : `¿Borrar «${m.titulo}»? Desaparece del panel; las apuestas ya liquidadas conservan su historial.`;
       if (!confirm(aviso)) return;
       await api(base + '?devolver=1', 'DELETE');
+    } else if (a === 'desresolver') {
+      if (!confirm(`¿Deshacer la resolución de «${m.titulo}»?\n\nEl mercado vuelve a abrirse, se retiran los premios cobrados por él y sus apuestas vuelven a pendiente. Podrás resolverlo otra vez cuando termine.`)) return;
+      const r = await api(base + '/desresolver', 'POST', {});
+      await load();
+      alert(`Resolución deshecha. Mercado ${r.estado}. Apuestas vueltas a pendiente: ${r.pendientes}` + (r.perdidas ? `, perdidas (otra selección ya había fallado): ${r.perdidas}` : '') + `. Premios retirados: ${tkt(r.retirados)} TKT.` + (r.estado === 'cerrado' ? ' Como ya pasó su hora de cierre, está cerrado: pulsa «Abrir» si quieres que se pueda apostar.' : ''));
+      return;
     } else if (a === 'reactivar') {
       if (!confirm(`¿Reactivar «${m.titulo}»? Volverá a estar abierto, se reabrirán las apuestas que se devolvieron al cancelarlo (se les volverá a descontar lo apostado) y las combinadas que lo llevaban se reevaluarán.`)) return;
       const r = await api(base + '/reactivar', 'POST', {});

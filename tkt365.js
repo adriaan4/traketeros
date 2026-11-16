@@ -1204,6 +1204,63 @@ export function registerTkt365({
     res.json({ ok: true, market: mercadoAdmin(m, nowMs()) });
   });
 
+  // Deshacer la resolución de un mercado (por ejemplo, si se dio por ganado antes de tiempo):
+  // vuelve a abrirse (o a cerrado si ya pasó su hora de cierre), se retiran los premios que se cobraron por él
+  // y sus apuestas vuelven a pendiente (o a perdida si otra selección de la combinada ya había fallado).
+  // Las apuestas que el admin marcó una a una a mano o anuló no se tocan.
+  adm.post('/markets/:id/desresolver', (req, res) => {
+    const m = mercadoDeRuta(req, res);
+    if (!m) return;
+    if (m.estado !== 'resuelto') return res.status(409).json({ error: 'Solo se puede deshacer un mercado resuelto.' });
+    const ahora = nowMs();
+    const afectadas = st.bets.filter((b) => b.estado !== 'cancelada' && !b.manual && b.legs.some((l) => l.marketId === m.id));
+
+    // 1) Comprobar que nadie se queda con saldo negativo al retirarle el premio cobrado
+    const retirar = new Map();
+    for (const b of afectadas) {
+      if (b.estado === 'ganada') retirar.set(b.userId, (retirar.get(b.userId) || 0) + (b.premio || 0));
+    }
+    const sinSaldo = [];
+    for (const [uid, total] of retirar) {
+      const bal = st.balances[uid];
+      if (!bal || bal.balance - total < 0) sinSaldo.push(bal?.name || uid);
+    }
+    if (sinSaldo.length) {
+      return res.status(409).json({ error: `No se puede deshacer: a ${sinSaldo.join(', ')} se le quedaría el saldo por debajo de 0 al retirarle el premio. Ajústale el saldo antes.` });
+    }
+
+    // 2) Reabrir el mercado
+    m.estado = m.cierra > ahora ? 'abierto' : 'cerrado';
+    m.ganadores = [];
+    delete m.resolucion;
+    m.actualizado = ahora;
+
+    // 3) Reevaluar sus apuestas con el mercado ya sin resultado
+    let pendientes = 0, perdidas = 0, retirados = 0;
+    for (const b of afectadas) {
+      const cobrado = b.estado === 'ganada' ? (b.premio || 0) : 0;
+      const r = evaluarApuesta(b);
+      if (r.estado === 'pendiente') {
+        b.estado = 'pendiente'; b.premio = 0; delete b.cuotaFinal; delete b.liquidada;
+        pendientes++;
+      } else if (r.estado === 'perdida') {
+        b.estado = 'perdida'; b.premio = 0; b.cuotaFinal = 0;
+        perdidas++;
+      } else {
+        continue; // no debería ocurrir: no depende de este mercado
+      }
+      if (cobrado > 0) {
+        const bal = st.balances[b.userId];
+        const antes = bal.balance;
+        bal.balance -= cobrado;
+        retirados += cobrado;
+        movimiento(b.userId, 'ajuste', -cobrado, antes, bal.balance, { betId: b.id, admin: adminNombre(), motivo: 'Resolución del mercado deshecha: se retira el premio' });
+      }
+    }
+    save();
+    res.json({ ok: true, estado: m.estado, pendientes, perdidas, retirados, market: mercadoAdmin(m, nowMs()) });
+  });
+
   adm.get('/markets/:id/bets', (req, res) => {
     const m = mercadoDeRuta(req, res);
     if (!m) return;
@@ -1414,6 +1471,74 @@ export function registerTkt365({
     }
     return { ok: true };
   }
+
+  // Cambiar a mano el estado de cualquier apuesta (simple o combinada) a pendiente, ganada, perdida o anulada,
+  // o devolverla al modo automático (se reevalúa con el estado real de sus mercados y los puntos del Traketímetro).
+  // El saldo se ajusta solo con la diferencia entre lo que la apuesta tenía devuelto/cobrado y lo que le toca ahora.
+  adm.post('/bets/:id/estado', (req, res) => {
+    const b = st.bets.find((x) => x.id === String(req.params.id || ''));
+    if (!b) return res.status(404).json({ error: 'Esa apuesta no existe.' });
+    const destino = String(req.body?.estado || '');
+    if (!['pendiente', 'ganada', 'perdida', 'cancelada', 'auto'].includes(destino)) return res.status(400).json({ error: 'Estado no válido.' });
+    const bal = st.balances[b.userId];
+    if (!bal) return res.status(404).json({ error: 'Esa persona no tiene saldo TKT365.' });
+    if (destino === b.estado) return res.status(409).json({ error: `Esa apuesta ya está ${destino}.` });
+
+    // Lo que la apuesta tiene ahora devuelto o cobrado
+    const actual = (b.estado === 'ganada' || b.estado === 'cancelada') ? (b.premio || 0) : 0;
+    const previo = { estado: b.estado, premio: b.premio, cuotaFinal: b.cuotaFinal, liquidada: b.liquidada, manual: b.manual, legs: b.legs.map((l) => l.resultado) };
+    const restaurar = () => {
+      b.estado = previo.estado; b.premio = previo.premio; b.cuotaFinal = previo.cuotaFinal; b.liquidada = previo.liquidada;
+      if (previo.manual === undefined) delete b.manual; else b.manual = previo.manual;
+      b.legs.forEach((l, i) => { l.resultado = previo.legs[i]; });
+    };
+
+    let nuevo, premio, cuotaFinal;
+    if (destino === 'auto') {
+      for (const l of b.legs) reintentarMercadoAuto(mercado(l.marketId), nowMs());
+      for (const l of b.legs) l.resultado = 'pendiente';
+      const r = evaluarApuesta(b);
+      nuevo = r.estado;
+      premio = r.estado === 'pendiente' ? 0 : r.premio;
+      cuotaFinal = r.cuota;
+      delete b.manual;
+    } else if (destino === 'ganada') {
+      nuevo = 'ganada'; premio = b.potential; cuotaFinal = b.totalOdds;
+      for (const l of b.legs) l.resultado = 'ganada';
+      b.manual = true;
+    } else if (destino === 'perdida') {
+      nuevo = 'perdida'; premio = 0; cuotaFinal = 0;
+      for (const l of b.legs) if (l.resultado !== 'perdida') l.resultado = 'perdida';
+      b.manual = true;
+    } else if (destino === 'cancelada') {
+      nuevo = 'cancelada'; premio = b.stake; cuotaFinal = 1;
+      for (const l of b.legs) l.resultado = 'anulada';
+      b.manual = true;
+    } else { // pendiente
+      nuevo = 'pendiente'; premio = 0; cuotaFinal = undefined;
+      for (const l of b.legs) l.resultado = 'pendiente';
+      delete b.manual;
+    }
+
+    const nuevoDevuelto = (nuevo === 'ganada' || nuevo === 'cancelada') ? premio : 0;
+    const delta = nuevoDevuelto - actual;
+    if (bal.balance + delta < 0) {
+      restaurar();
+      return res.status(400).json({ error: 'No se puede: el saldo de esa persona quedaría por debajo de 0.' });
+    }
+    b.estado = nuevo;
+    b.premio = premio;
+    if (nuevo === 'pendiente') { delete b.cuotaFinal; delete b.liquidada; }
+    else { b.cuotaFinal = cuotaFinal; b.liquidada = nowMs(); }
+    const antes = bal.balance;
+    bal.balance += delta;
+    movimiento(b.userId, 'ajuste', delta, antes, bal.balance, {
+      betId: b.id, admin: adminNombre(),
+      motivo: `Estado cambiado por el admin: ${previo.estado} → ${nuevo}${destino === 'auto' ? ' (automático)' : ''}`
+    });
+    save();
+    res.json({ ok: true, estado: nuevo, premio, balance: bal.balance, delta });
+  });
 
   adm.post('/bets/:id/reopen', (req, res) => {
     const b = st.bets.find((x) => x.id === String(req.params.id || ''));

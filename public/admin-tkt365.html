@@ -52,7 +52,7 @@
 
   <section class="panel">
     <div class="panel-head"><h2>Mercados</h2></div>
-    <p class="hint">¿Cancelaste un mercado sin querer? Usa «Reactivar»: vuelve a abrirse, se reabren las apuestas que se devolvieron y las combinadas que lo llevaban se reevalúan. Después puedes resolverlo a mano o dejar que se resuelva solo con los puntos del Traketímetro.</p>
+    <p class="hint">¿Cancelaste un mercado sin querer? Usa «Reactivar»: vuelve a abrirse, se reabren las apuestas que se devolvieron y las combinadas que lo llevaban se reevalúan. Después puedes resolverlo a mano o dejar que se resuelva solo con los puntos del Traketímetro. ¿Diste un mercado por ganado antes de tiempo? Usa «Deshacer resolución» en el mercado resuelto: se retiran los premios y sus apuestas vuelven a pendiente.</p>
     <div class="scroll">
       <table>
         <thead><tr><th>Mercado</th><th>Estado</th><th>Cierre (Madrid)</th><th class="num">Apuestas</th><th class="num">TKT apostados</th><th>Fuente</th><th></th></tr></thead>
@@ -126,7 +126,7 @@
       </select>
       <input class="search" id="bq" type="search" placeholder="Buscar persona o mercado…">
     </div>
-    <p class="hint">Aquí ves todo lo que ha apostado la gente. «Ganada» paga el premio y «Perdida» la cierra sin pagar: útil para mercados que creas tú. Si te equivocas, usa «Corregir» y el saldo se ajusta solo. «Anular» devuelve los TKT apostados (por ejemplo, si apostó con el nombre equivocado). Si anulaste una por error, filtra por «Canceladas» y pulsa «Reabrir» (simples y combinadas): se le quita lo devuelto y se reevalúa sola con el estado de sus mercados y los puntos del Traketímetro.</p>
+    <p class="hint">Aquí ves todo lo que ha apostado la gente (simples y combinadas). Con «Cambiar estado…» puedes poner cualquier apuesta en pendiente, ganada, perdida o anulada, y el saldo se ajusta solo con la diferencia: ganada paga el premio, anulada devuelve lo apostado, y pendiente o perdida retiran lo que tuviera cobrado o devuelto. «Automático» la reevalúa con el estado real de sus mercados y los puntos del Traketímetro. Una apuesta puesta en pendiente a mano se queda así hasta que la cambies o resuelvas su mercado.</p>
     <div class="scroll">
       <table>
         <thead><tr><th>Fecha</th><th>Persona</th><th>Tipo</th><th>Selecciones</th><th class="num">Apostado</th><th class="num">Cuota</th><th class="num">Premio posible</th><th>Estado</th><th></th></tr></thead>
@@ -164,6 +164,6 @@
 
 <dialog class="tkt-modal" id="modal"></dialog>
 
-<script src="admin-tkt365.js?v=9"></script>
+<script src="admin-tkt365.js?v=11"></script>
 </body>
 </html>
