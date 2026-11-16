@@ -129,6 +129,7 @@ function accionesApuesta(b) {
   if (b.estado !== 'ganada' && b.estado !== 'cancelada') out.push(`<button class="mini" data-settle="ganada" ${d}>${b.estado === 'perdida' ? 'Corregir: ganada' : 'Ganada'}</button>`);
   if (b.estado !== 'perdida' && b.estado !== 'cancelada') out.push(`<button class="mini danger" data-settle="perdida" ${d}>${b.estado === 'ganada' ? 'Corregir: perdida' : 'Perdida'}</button>`);
   if (b.estado === 'pendiente') out.push(`<button class="mini" data-anular="${esc(b.id)}" data-n="${esc(b.usuario)}" data-s="${b.stake}">Anular</button>`);
+  if (b.estado === 'cancelada') out.push(`<button class="mini" data-reabrir="${esc(b.id)}" data-n="${esc(b.usuario)}">Reabrir</button>`);
   return out.join('');
 }
 
@@ -164,6 +165,16 @@ $('apuestasAdmin').addEventListener('click', async (e) => {
     try {
       await api('/api/tkt365/admin/bets/' + encodeURIComponent(st.dataset.id) + '/settle', 'POST', { resultado: st.dataset.settle });
       await load();
+    } catch (err) { alert(err.message); }
+    return;
+  }
+  const re = e.target.closest('button[data-reabrir]');
+  if (re) {
+    if (!confirm(`¿Reabrir la apuesta anulada de ${re.dataset.n}? Se le quitará lo devuelto y se volverá a evaluar sola con los datos del Traketímetro.`)) return;
+    try {
+      const r = await api('/api/tkt365/admin/bets/' + encodeURIComponent(re.dataset.reabrir) + '/reopen', 'POST', {});
+      await load();
+      if (r && r.estado) alert(r.estado === 'ganada' ? `Apuesta reabierta: GANADA (${tkt(r.premio)} TKT pagados).` : (r.estado === 'perdida' ? 'Apuesta reabierta: PERDIDA.' : 'Apuesta reabierta: vuelve a estar pendiente y se resolverá sola.'));
     } catch (err) { alert(err.message); }
     return;
   }
