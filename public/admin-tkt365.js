@@ -420,10 +420,10 @@ async function accion(a, id) {
       if (!confirm(aviso)) return;
       await api(base + '?devolver=1', 'DELETE');
     } else if (a === 'reactivar') {
-      if (!confirm(`¿Reactivar «${m.titulo}»? Volverá a estar abierto y se reabrirán las apuestas que se devolvieron al cancelarlo (se les volverá a descontar lo apostado).`)) return;
+      if (!confirm(`¿Reactivar «${m.titulo}»? Volverá a estar abierto, se reabrirán las apuestas que se devolvieron al cancelarlo (se les volverá a descontar lo apostado) y las combinadas que lo llevaban se reevaluarán.`)) return;
       const r = await api(base + '/reactivar', 'POST', {});
       await load();
-      alert(`Mercado reactivado. Apuestas reabiertas: ${r.reabiertas}` + (r.omitidas ? `. No se han podido reabrir ${r.omitidas} (saldo insuficiente).` : '.') + ' Ahora ya puedes resolverlo.');
+      alert(`Mercado reactivado. Apuestas reabiertas: ${r.reabiertas}. Combinadas reevaluadas: ${r.combinadas}` + (r.omitidas ? `. No se han podido reabrir ${r.omitidas} (saldo insuficiente).` : '.') + ' Ahora ya puedes resolverlo.');
       return;
     } else if (a === 'cancel') {
       if (!confirm(`¿Cancelar «${m.titulo}»? Se devolverán los TKT de las apuestas (en una combinada, esa selección cuenta como x1).`)) return;

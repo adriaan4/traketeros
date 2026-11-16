@@ -1386,6 +1386,35 @@ export function registerTkt365({
     return { ok: true, estado: b.estado, premio, balance: bal.balance };
   }
 
+  // Combinada (o simple) ya liquidada o pendiente que tiene una selección anulada por un mercado cancelado:
+  // al reactivar el mercado, esa selección vuelve a contar. Se retira el premio cobrado (si lo había) y se reevalúa.
+  function reevaluarConAnulada(b, marketId, motivoMov) {
+    if (b.estado === 'cancelada' || b.manual) return { ok: false, omitir: true };
+    const leg = b.legs.find((l) => l.marketId === marketId && l.resultado === 'anulada');
+    if (!leg) return { ok: false, omitir: true };
+    const bal = st.balances[b.userId];
+    if (!bal) return { ok: false, error: 'sin saldo' };
+    const cobrado = b.estado === 'ganada' ? (b.premio || 0) : 0;
+    if (bal.balance - cobrado < 0) return { ok: false, error: 'saldo insuficiente' };
+    const previo = { estado: b.estado, premio: b.premio, cuotaFinal: b.cuotaFinal, liquidada: b.liquidada, legs: b.legs.map((l) => l.resultado) };
+    const r = evaluarApuesta(b); // el mercado ya está reactivado: esa selección pasa a pendiente
+    if (r.estado === 'pendiente') {
+      b.estado = 'pendiente'; b.premio = 0; delete b.cuotaFinal; delete b.liquidada;
+    } else if (r.estado === 'perdida') {
+      b.estado = 'perdida'; b.premio = 0; b.cuotaFinal = 0; b.liquidada = b.liquidada || nowMs();
+    } else {
+      // seguiría ganada/cancelada sin depender de ese mercado: se deja como estaba
+      b.legs.forEach((l, i) => { l.resultado = previo.legs[i]; });
+      return { ok: false, omitir: true };
+    }
+    if (cobrado > 0) {
+      const antes = bal.balance;
+      bal.balance -= cobrado;
+      movimiento(b.userId, 'ajuste', -cobrado, antes, bal.balance, { betId: b.id, admin: adminNombre(), motivo: motivoMov || 'Mercado reactivado: se retira el premio hasta que se resuelva' });
+    }
+    return { ok: true };
+  }
+
   adm.post('/bets/:id/reopen', (req, res) => {
     const b = st.bets.find((x) => x.id === String(req.params.id || ''));
     if (!b) return res.status(404).json({ error: 'Esa apuesta no existe.' });
@@ -1405,16 +1434,22 @@ export function registerTkt365({
     m.estado = m.cierra > ahora ? 'abierto' : 'cerrado';
     m.motivoCancelacion = '';
     m.actualizado = ahora;
-    let reabiertas = 0, omitidas = 0;
+    let reabiertas = 0, omitidas = 0, combinadas = 0;
     for (const b of st.bets) {
-      if (b.estado !== 'cancelada' || !b.legs.some((l) => l.marketId === m.id)) continue;
-      if (st.transactions.some((t) => t.betId === b.id && t.admin && t.tipo === 'reembolso')) continue; // anulada a mano
-      const r = reabrirApuesta(b, 'Apuesta reabierta al reactivar el mercado');
-      if (r.ok) reabiertas++; else omitidas++;
+      if (!b.legs.some((l) => l.marketId === m.id)) continue;
+      if (b.estado === 'cancelada') {
+        if (st.transactions.some((t) => t.betId === b.id && t.admin && t.tipo === 'reembolso')) continue; // anulada a mano
+        const r = reabrirApuesta(b, 'Apuesta reabierta al reactivar el mercado');
+        if (r.ok) reabiertas++; else omitidas++;
+      } else {
+        // combinadas que se liquidaron con esta selección anulada (x1)
+        const r = reevaluarConAnulada(b, m.id);
+        if (r.ok) combinadas++; else if (!r.omitir) omitidas++;
+      }
     }
     try { recalcManual(m); } catch { /* las cuotas se recalculan solas más tarde */ }
     save();
-    res.json({ ok: true, estado: m.estado, reabiertas, omitidas, market: mercadoAdmin(m, nowMs()) });
+    res.json({ ok: true, estado: m.estado, reabiertas, combinadas, omitidas, market: mercadoAdmin(m, nowMs()) });
   });
 
   app.use('/api/tkt365/admin', express.json({ limit: '200kb' }), adm);

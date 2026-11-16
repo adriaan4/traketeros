@@ -52,6 +52,7 @@
 
   <section class="panel">
     <div class="panel-head"><h2>Mercados</h2></div>
+    <p class="hint">¿Cancelaste un mercado sin querer? Usa «Reactivar»: vuelve a abrirse, se reabren las apuestas que se devolvieron y las combinadas que lo llevaban se reevalúan. Después puedes resolverlo a mano o dejar que se resuelva solo con los puntos del Traketímetro.</p>
     <div class="scroll">
       <table>
         <thead><tr><th>Mercado</th><th>Estado</th><th>Cierre (Madrid)</th><th class="num">Apuestas</th><th class="num">TKT apostados</th><th>Fuente</th><th></th></tr></thead>
@@ -125,7 +126,7 @@
       </select>
       <input class="search" id="bq" type="search" placeholder="Buscar persona o mercado…">
     </div>
-    <p class="hint">Aquí ves todo lo que ha apostado la gente. «Ganada» paga el premio y «Perdida» la cierra sin pagar: útil para mercados que creas tú. Si te equivocas, usa «Corregir» y el saldo se ajusta solo. «Anular» devuelve los TKT apostados (por ejemplo, si apostó con el nombre equivocado).</p>
+    <p class="hint">Aquí ves todo lo que ha apostado la gente. «Ganada» paga el premio y «Perdida» la cierra sin pagar: útil para mercados que creas tú. Si te equivocas, usa «Corregir» y el saldo se ajusta solo. «Anular» devuelve los TKT apostados (por ejemplo, si apostó con el nombre equivocado). Si anulaste una por error, filtra por «Canceladas» y pulsa «Reabrir» (simples y combinadas): se le quita lo devuelto y se reevalúa sola con el estado de sus mercados y los puntos del Traketímetro.</p>
     <div class="scroll">
       <table>
         <thead><tr><th>Fecha</th><th>Persona</th><th>Tipo</th><th>Selecciones</th><th class="num">Apostado</th><th class="num">Cuota</th><th class="num">Premio posible</th><th>Estado</th><th></th></tr></thead>
@@ -163,6 +164,6 @@
 
 <dialog class="tkt-modal" id="modal"></dialog>
 
-<script src="admin-tkt365.js?v=8"></script>
+<script src="admin-tkt365.js?v=9"></script>
 </body>
 </html>
