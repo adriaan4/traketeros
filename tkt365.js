@@ -1327,51 +1327,49 @@ export function registerTkt365({
     res.json({ ok: true });
   });
 
-  // Reabrir una apuesta anulada. Quita el reembolso y la vuelve a evaluar con el estado real de
-  // sus mercados: si el resultado ya se sabe (o los puntos del Traketímetro lo deciden) se paga o
-  // se pierde sola; si el mercado sigue abierto queda pendiente y el reloj la resolverá sola.
-  adm.post('/bets/:id/reopen', (req, res) => {
-    const b = st.bets.find((x) => x.id === String(req.params.id || ''));
-    if (!b) return res.status(404).json({ error: 'Esa apuesta no existe.' });
-    if (b.estado !== 'cancelada') return res.status(409).json({ error: 'Solo se pueden reabrir apuestas anuladas.' });
+  // Intenta resolver con los puntos del Traketímetro un mercado automático cancelado por falta de datos
+  function reintentarMercadoAuto(m, ahora) {
+    if (!m || !m.auto || m.estado !== 'cancelado') return false;
+    const w = ventana(m.auto.periodo);
+    if (!w || ahora < w.endMs + GRACIA_RESOLUCION_MS) return false;
+    const g = ganadoresReales(m);
+    if (!g) return false;
+    const ids = m.options.filter((o) => o.userId && g.includes(o.userId)).map((o) => o.id);
+    if (g.some((id) => !m.options.some((o) => o.userId === id)) && m.options.some((o) => o.id === OTRO_ID)) ids.push(OTRO_ID);
+    if (!ids.length) return false;
+    m.estado = 'resuelto';
+    m.ganadores = ids;
+    m.resolucion = { por: 'auto', ts: ahora };
+    m.motivoCancelacion = '';
+    m.actualizado = ahora;
+    return true;
+  }
+
+  // Reabre una apuesta anulada: quita el reembolso y la vuelve a evaluar con el estado real de sus mercados.
+  // Devuelve { ok:true, estado, premio, balance } o { ok:false, status, error } sin tocar nada.
+  function reabrirApuesta(b, motivoMov) {
+    if (b.estado !== 'cancelada') return { ok: false, status: 409, error: 'Solo se pueden reabrir apuestas anuladas.' };
     const bal = st.balances[b.userId];
-    if (!bal) return res.status(404).json({ error: 'Esa persona no tiene saldo TKT365.' });
-
-    // Mercados automáticos cancelados por falta de datos: se intentan resolver con los puntos actuales del Traketímetro
+    if (!bal) return { ok: false, status: 404, error: 'Esa persona no tiene saldo TKT365.' };
     const ahora = nowMs();
-    for (const leg of b.legs) {
-      const m = mercado(leg.marketId);
-      if (!m || !m.auto || m.estado !== 'cancelado') continue;
-      const w = ventana(m.auto.periodo);
-      if (!w || ahora < w.endMs + GRACIA_RESOLUCION_MS) continue;
-      const g = ganadoresReales(m);
-      if (!g) continue;
-      const ids = m.options.filter((o) => o.userId && g.includes(o.userId)).map((o) => o.id);
-      if (g.some((id) => !m.options.some((o) => o.userId === id)) && m.options.some((o) => o.id === OTRO_ID)) ids.push(OTRO_ID);
-      if (!ids.length) continue;
-      m.estado = 'resuelto';
-      m.ganadores = ids;
-      m.resolucion = { por: 'auto', ts: ahora };
-      m.motivoCancelacion = '';
-      m.actualizado = ahora;
-    }
-
+    for (const leg of b.legs) reintentarMercadoAuto(mercado(leg.marketId), ahora);
     const reembolsado = b.premio || 0;
     const previo = { estado: b.estado, premio: b.premio, cuotaFinal: b.cuotaFinal, liquidada: b.liquidada, legs: b.legs.map((l) => l.resultado) };
+    const deshacer = () => {
+      b.estado = previo.estado; b.premio = previo.premio; b.cuotaFinal = previo.cuotaFinal; b.liquidada = previo.liquidada;
+      b.legs.forEach((l, i) => { l.resultado = previo.legs[i]; });
+    };
     for (const l of b.legs) l.resultado = 'pendiente';
     const r = evaluarApuesta(b);
     if (r.estado === 'cancelada') {
-      // Nada que reabrir: se deja como estaba
-      b.estado = previo.estado; b.premio = previo.premio; b.cuotaFinal = previo.cuotaFinal; b.liquidada = previo.liquidada;
-      b.legs.forEach((l, i) => { l.resultado = previo.legs[i]; });
-      return res.status(409).json({ error: 'Todos los mercados de esa apuesta están cancelados y no hay datos para resolverlos.' });
+      deshacer();
+      return { ok: false, status: 409, error: 'Todos los mercados de esa apuesta están cancelados y no hay datos para resolverlos. Reactiva primero el mercado.' };
     }
     const premio = r.estado === 'ganada' ? r.premio : 0;
     const delta = premio - reembolsado; // se quita lo devuelto y se paga el premio si ha ganado
     if (bal.balance + delta < 0) {
-      b.estado = previo.estado; b.premio = previo.premio; b.cuotaFinal = previo.cuotaFinal; b.liquidada = previo.liquidada;
-      b.legs.forEach((l, i) => { l.resultado = previo.legs[i]; });
-      return res.status(400).json({ error: 'No se puede: el saldo de esa persona quedaría por debajo de 0.' });
+      deshacer();
+      return { ok: false, status: 400, error: 'No se puede: el saldo de esa persona quedaría por debajo de 0.' };
     }
     b.estado = r.estado;
     b.premio = premio;
@@ -1382,11 +1380,41 @@ export function registerTkt365({
       bal.balance += delta;
       movimiento(b.userId, 'ajuste', delta, antes, bal.balance, {
         betId: b.id, admin: adminNombre(),
-        motivo: r.estado === 'ganada' ? 'Apuesta reabierta y ganada' : (r.estado === 'perdida' ? 'Apuesta reabierta y perdida' : 'Apuesta reabierta')
+        motivo: motivoMov || (r.estado === 'ganada' ? 'Apuesta reabierta y ganada' : (r.estado === 'perdida' ? 'Apuesta reabierta y perdida' : 'Apuesta reabierta'))
       });
     }
+    return { ok: true, estado: b.estado, premio, balance: bal.balance };
+  }
+
+  adm.post('/bets/:id/reopen', (req, res) => {
+    const b = st.bets.find((x) => x.id === String(req.params.id || ''));
+    if (!b) return res.status(404).json({ error: 'Esa apuesta no existe.' });
+    const r = reabrirApuesta(b);
+    if (!r.ok) return res.status(r.status).json({ error: r.error });
     save();
-    res.json({ ok: true, estado: b.estado, premio, balance: bal.balance });
+    res.json(r);
+  });
+
+  // Reactivar un mercado cancelado por error: vuelve a estar abierto (o cerrado si ya pasó su hora de cierre)
+  // y se reabren las apuestas que se devolvieron por esa cancelación. Las que anuló el admin una a una no se tocan.
+  adm.post('/markets/:id/reactivar', (req, res) => {
+    const m = mercadoDeRuta(req, res);
+    if (!m) return;
+    if (m.estado !== 'cancelado') return res.status(409).json({ error: 'Solo se puede reactivar un mercado cancelado.' });
+    const ahora = nowMs();
+    m.estado = m.cierra > ahora ? 'abierto' : 'cerrado';
+    m.motivoCancelacion = '';
+    m.actualizado = ahora;
+    let reabiertas = 0, omitidas = 0;
+    for (const b of st.bets) {
+      if (b.estado !== 'cancelada' || !b.legs.some((l) => l.marketId === m.id)) continue;
+      if (st.transactions.some((t) => t.betId === b.id && t.admin && t.tipo === 'reembolso')) continue; // anulada a mano
+      const r = reabrirApuesta(b, 'Apuesta reabierta al reactivar el mercado');
+      if (r.ok) reabiertas++; else omitidas++;
+    }
+    try { recalcManual(m); } catch { /* las cuotas se recalculan solas más tarde */ }
+    save();
+    res.json({ ok: true, estado: m.estado, reabiertas, omitidas, market: mercadoAdmin(m, nowMs()) });
   });
 
   app.use('/api/tkt365/admin', express.json({ limit: '200kb' }), adm);

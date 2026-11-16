@@ -75,6 +75,7 @@ function render() {
       if (m.auto) acc.push(`<button class="mini" data-a="recalc" data-id="${esc(m.id)}">Recalcular cuotas</button>`);
       acc.push(`<button class="mini danger" data-a="cancel" data-id="${esc(m.id)}">Cancelar</button>`);
     }
+    if (m.estado === 'cancelado') acc.push(`<button class="mini" data-a="reactivar" data-id="${esc(m.id)}">Reactivar</button>`);
     acc.push(`<button class="mini danger" data-a="borrar" data-id="${esc(m.id)}">Borrar</button>`);
     const ganadores = m.estado === 'resuelto'
       ? '<br><small>Ganador: ' + esc(m.options.filter((o) => m.ganadores.includes(o.id)).map((o) => o.label).join(', ')) + (m.resolucion?.por === 'auto' ? ' (auto)' : '') + '</small>' : '';
@@ -418,6 +419,12 @@ async function accion(a, id) {
         : `¿Borrar «${m.titulo}»? Desaparece del panel; las apuestas ya liquidadas conservan su historial.`;
       if (!confirm(aviso)) return;
       await api(base + '?devolver=1', 'DELETE');
+    } else if (a === 'reactivar') {
+      if (!confirm(`¿Reactivar «${m.titulo}»? Volverá a estar abierto y se reabrirán las apuestas que se devolvieron al cancelarlo (se les volverá a descontar lo apostado).`)) return;
+      const r = await api(base + '/reactivar', 'POST', {});
+      await load();
+      alert(`Mercado reactivado. Apuestas reabiertas: ${r.reabiertas}` + (r.omitidas ? `. No se han podido reabrir ${r.omitidas} (saldo insuficiente).` : '.') + ' Ahora ya puedes resolverlo.');
+      return;
     } else if (a === 'cancel') {
       if (!confirm(`¿Cancelar «${m.titulo}»? Se devolverán los TKT de las apuestas (en una combinada, esa selección cuenta como x1).`)) return;
       await api(base + '/cancel', 'POST', {});
