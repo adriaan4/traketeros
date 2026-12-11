@@ -1,972 +1,1396 @@
-// ✋ STOP TRAKETERO · cliente
-// Identidad: la misma de TKT365 (token del dispositivo "tkt-token" y /api/tkt365/claim).
-// Tiempo real: EventSource (/api/stop/stream). Todo lo importante lo decide el servidor.
-(function () {
-  'use strict';
+// =====================================================================
+// ✋ STOP TRAKETERO · multijugador online con árbitro de IA
+// ---------------------------------------------------------------------
+// IDENTIDAD: igual que Higher or Lower. No hay usuarios nuevos: el jugador es
+// el mismo de TKT365 (token del dispositivo -> nombre del Traketímetro) y la
+// foto es la de su Carta del Salón de la Fama. Un nombre = un dispositivo.
+//
+// TIEMPO REAL: Server-Sent Events (como el directo del Traketímetro) + POST.
+// No necesita dependencias nuevas y funciona en Render sin tocar app.listen.
+//
+// SIN TIEMPO: no hay temporizadores de ronda. La ronda acaba cuando alguien
+// pulsa STOP (o la mayoría vota cerrarla).
+//
+// IA: solo se usa cuando han terminado TODAS las rondas. Antes se resuelve lo
+// que se pueda sin IA (vacías, letra inicial, caché de veredictos) y el resto
+// va por lotes. La IA solo da veredictos; los puntos los calcula el servidor.
+//   Variables: ANTHROPIC_API_KEY (recomendada) o GEMINI_API_KEY u OPENAI_API_KEY
+//   Opcionales: STOP_IA_PROVEEDOR (anthropic|gemini|openai), STOP_IA_MODELO
+//
+// Rutas: todas bajo /api/stop (ver más abajo).
+// =====================================================================
 
-  const $ = (id) => document.getElementById(id);
-  const app = $('app');
-  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const nf = new Intl.NumberFormat('es-ES');
-  const num = (n) => nf.format(Math.round(Number(n) || 0));
-  const fecha = (ts) => new Date(ts).toLocaleString('es-ES', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+import fs from 'fs';
+import path from 'path';
+import crypto from 'crypto';
 
-  const store = {
-    get(k) { try { return localStorage.getItem(k) || ''; } catch { return ''; } },
-    set(k, v) { try { localStorage.setItem(k, v); } catch { /* nada */ } },
-    del(k) { try { localStorage.removeItem(k); } catch { /* nada */ } }
+// ---------- Categorías oficiales (no añadir otras) ----------
+export const STOP_CATEGORIAS = [
+  { id: 'nombre', nombre: 'Nombre', emoji: '🙋' },
+  { id: 'apellido', nombre: 'Apellido', emoji: '🪪' },
+  { id: 'animal', nombre: 'Animal', emoji: '🐒' },
+  { id: 'ciudad', nombre: 'Ciudad', emoji: '🏙️' },
+  { id: 'pais', nombre: 'País', emoji: '🌍' },
+  { id: 'comida', nombre: 'Comida', emoji: '🍝' },
+  { id: 'bebida', nombre: 'Bebida', emoji: '🍹' },
+  { id: 'fruta', nombre: 'Fruta o verdura', emoji: '🍎' },
+  { id: 'color', nombre: 'Color', emoji: '🎨' },
+  { id: 'cosa', nombre: 'Cosa u objeto', emoji: '📦' },
+  { id: 'profesion', nombre: 'Profesión', emoji: '👷' },
+  { id: 'marca', nombre: 'Marca', emoji: '🏷️' },
+  { id: 'equipo', nombre: 'Equipo de fútbol', emoji: '⚽' },
+  { id: 'futbolista', nombre: 'Futbolista', emoji: '🥅' },
+  { id: 'famoso', nombre: 'Famoso/a', emoji: '⭐' },
+  { id: 'peli', nombre: 'Película o serie', emoji: '🎬' },
+  { id: 'cantante', nombre: 'Cantante o grupo', emoji: '🎤' },
+  { id: 'cancion', nombre: 'Canción', emoji: '🎵' },
+  { id: 'deporte', nombre: 'Deporte', emoji: '🏅' },
+  { id: 'cuerpo', nombre: 'Parte del cuerpo', emoji: '🦵' },
+  { id: 'ropa', nombre: 'Prenda de ropa', emoji: '👕' },
+  { id: 'videojuego', nombre: 'Videojuego', emoji: '🎮' },
+  { id: 'insulto', nombre: 'Insulto (suave 😅)', emoji: '🤪' },
+  { id: 'isla', nombre: 'Algo que te llevarías a una isla desierta', emoji: '🏝️' },
+  { id: 'excusa', nombre: 'Excusa para llegar tarde', emoji: '⏰' }
+];
+const CAT = Object.fromEntries(STOP_CATEGORIAS.map((c) => [c.id, c]));
+const CAT_IDS = STOP_CATEGORIAS.map((c) => c.id);
+const CATS_FUTBOL = ['equipo', 'futbolista'];
+const CATS_FRASE = ['isla', 'excusa'];
+
+// Pistas para el árbitro, por categoría
+const CRITERIO_CAT = {
+  nombre: 'nombre de pila de persona (cualquier idioma/cultura, también diminutivos conocidos).',
+  apellido: 'apellido real existente (de cualquier país).',
+  animal: 'animal real (especie, raza o grupo reconocido). Objetos o lugares no valen.',
+  ciudad: 'ciudad, pueblo o municipio real de cualquier país.',
+  pais: 'país soberano o territorio reconocido habitualmente como país.',
+  comida: 'comida, plato, alimento o ingrediente comestible.',
+  bebida: 'bebida (con o sin alcohol), también marcas o cócteles conocidos.',
+  fruta: 'fruta, verdura, hortaliza o legumbre real.',
+  color: 'color o tono de color reconocido.',
+  cosa: 'objeto físico o cosa concreta.',
+  profesion: 'profesión, oficio u ocupación.',
+  marca: 'marca comercial real.',
+  equipo: 'club o selección de fútbol real (actual o histórico); valen nombres populares y abreviaturas reconocidas.',
+  futbolista: 'futbolista real, actual o retirado; vale nombre, apellido o apodo reconocido.',
+  famoso: 'persona famosa real (o personaje famoso muy conocido); vale nombre artístico.',
+  peli: 'película o serie real.',
+  cantante: 'cantante, rapero, DJ o grupo musical real.',
+  cancion: 'canción real existente.',
+  deporte: 'deporte o modalidad deportiva reconocida.',
+  cuerpo: 'parte del cuerpo humano (también términos coloquiales no ofensivos).',
+  ropa: 'prenda de ropa, calzado o complemento de vestir.',
+  videojuego: 'videojuego real (o saga reconocida).',
+  insulto: 'insulto suave y humorístico (melón, merluzo, zoquete...). Rechaza amenazas, insultos discriminatorios (raza, orientación, discapacidad, etc.) o ataques graves.',
+  isla: 'algo que una persona podría llevarse a una isla desierta (objeto, animal, persona, comida...). No tiene que ser práctico pero debe tener sentido. Puede ser de varias palabras.',
+  excusa: 'excusa para llegar tarde: puede ser una frase completa de varias palabras; vale si es comprensible y razonable aunque sea graciosa. La primera palabra debe empezar por la letra.'
+};
+
+const ABC = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'Ñ', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z'];
+const LETRAS_DIFICILES = ['K', 'Ñ', 'Q', 'W', 'X', 'Y'];
+const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const MAX_JUGADORES = 30;
+const MIN_JUGADORES = 2;
+const MAX_RONDAS = 30;
+const CRITERIOS_VERSION = 1; // súbelo si cambian las reglas del árbitro: invalida la caché
+const LOTE_MAX = 30;          // respuestas por petición a la IA (lotes pequeños = respuestas que no se cortan)
+const CONCURRENCIA_IA = 3;
+const MAX_HISTORIAL = 150;
+const MAX_CACHE = 25000;
+
+const DEFAULT_CONFIG = () => ({
+  rondas: 5,
+  categorias: CAT_IDS.slice(),
+  porRonda: 12,
+  modoCategorias: 'fijas',          // 'fijas' | 'aleatorias'
+  letras: ABC.filter((l) => !LETRAS_DIFICILES.includes(l)),
+  puntos: { unico: 20, nuevo: 10, repetida: 5 },
+  stopConVacias: false,
+  resolucion: { ia: true, votacion: true, anfitrion: true }
+});
+
+const PREMIOS = [
+  { id: 'diccionario', emoji: '📖', titulo: 'Diccionario humano', desc: 'Más respuestas correctas' },
+  { id: 'original', emoji: '🦄', titulo: 'El original', desc: 'Más respuestas únicas' },
+  { id: 'reystop', emoji: '✋', titulo: 'Rey del STOP', desc: 'Más rondas cerradas pulsando STOP' },
+  { id: 'inventor', emoji: '🧪', titulo: 'Inventor de palabras', desc: 'Más palabras inexistentes' },
+  { id: 'futbol', emoji: '⚽', titulo: 'Enciclopedia futbolística', desc: 'Más aciertos de fútbol' },
+  { id: 'creativo', emoji: '🎨', titulo: 'El creativo', desc: 'Mejores respuestas creativas' },
+  { id: 'despistado', emoji: '🙈', titulo: 'El despistado', desc: 'Más categorías vacías' },
+  { id: 'incomprendido', emoji: '⚖️', titulo: 'El incomprendido', desc: 'Más reclamaciones aceptadas' }
+];
+
+const LOGROS = [
+  { id: 'primer_stop', emoji: '🎉', titulo: 'Primer STOP', desc: 'Terminar tu primera partida', ok: (s) => s.partidas >= 1 },
+  { id: 'diccionario', emoji: '📖', titulo: 'Diccionario humano', desc: '100 respuestas correctas', ok: (s) => s.correctas >= 100 },
+  { id: 'enciclopedia', emoji: '📚', titulo: 'Enciclopedia andante', desc: '1.000 respuestas correctas', ok: (s) => s.correctas >= 1000 },
+  { id: 'rey_stop', emoji: '👑', titulo: 'Rey del STOP', desc: 'Ganar 50 partidas', ok: (s) => s.ganadas >= 50 },
+  { id: 'original', emoji: '🦄', titulo: 'El original', desc: '100 respuestas únicas', ok: (s) => s.unicas >= 100 },
+  { id: 'inventor', emoji: '🧪', titulo: 'Inventor de palabras', desc: '50 palabras inexistentes', ok: (s) => s.inventadas >= 50 },
+  { id: 'galactico', emoji: '🧠', titulo: 'Cerebro galáctico', desc: 'Una ronda entera válida y sin ninguna repetida', ok: (s) => s.rondasPerfectas >= 1 },
+  { id: 'imparable', emoji: '🔥', titulo: 'Imparable', desc: 'Ganar 5 partidas seguidas', ok: (s) => s.mejorRacha >= 5 },
+  { id: 'futbolero', emoji: '⚽', titulo: 'Experto futbolístico', desc: '100 aciertos de fútbol', ok: (s) => s.futbolOk >= 100 },
+  { id: 'abogado', emoji: '⚖️', titulo: 'Abogado de las palabras', desc: '10 reclamaciones aceptadas', ok: (s) => s.reclamacionesAceptadas >= 10 }
+];
+
+// ---------- utilidades ----------
+const TZ = 'Europe/Madrid';
+const diaFmt = new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' });
+const dia = (ts) => diaFmt.format(new Date(ts));
+const limpio = (s, max) => String(s ?? '').replace(/[\u0000-\u001f<>]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
+// Normaliza para comparar: minúsculas, sin tildes, PERO la ñ sigue siendo ñ
+function slug(s) {
+  return String(s ?? '').toLowerCase().replace(/ñ/g, '\u0001').normalize('NFD').replace(/[̀-ͯ]/g, '')
+    .replace(/\u0001/g, 'ñ').replace(/[^a-z0-9ñ ]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+function letraInicial(texto) {
+  const t = String(texto || '').trim().replace(/^[^\p{L}\p{N}]+/u, '');
+  if (!t) return '';
+  const c = t.charAt(0).toUpperCase();
+  if (c === 'Ñ') return 'Ñ';
+  return c.normalize('NFD').replace(/[̀-ͯ]/g, '');
+}
+const barajar = (a) => { const r = [...a]; for (let i = r.length - 1; i > 0; i--) { const j = crypto.randomInt(i + 1); [r[i], r[j]] = [r[j], r[i]]; } return r; };
+const ordenCanonico = (ids) => CAT_IDS.filter((c) => ids.includes(c));
+const maxLen = (cat) => (CATS_FRASE.includes(cat) ? 120 : 60);
+
+function statsVacias(name) {
+  return {
+    name, partidas: 0, ganadas: 0, podios: 0, puntos: 0, record: 0,
+    correctas: 0, incorrectas: 0, unicas: 0, repetidas: 0, inventadas: 0, vacias: 0, dudosas: 0,
+    stops: 0, futbolOk: 0, rondasPerfectas: 0, reclamacionesAceptadas: 0,
+    rachaActual: 0, mejorRacha: 0, porCategoria: {}, logros: {}, ultima: 0
   };
-  function tokenDispositivo() {
-    let t = store.get('tkt-token');
-    if (!/^[a-f0-9]{32}$/.test(t)) {
-      const b = new Uint8Array(16);
-      crypto.getRandomValues(b);
-      t = [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
-      store.set('tkt-token', t);
+}
+
+export function registerStop({ app, adminAuth, tkt, getFoto = () => null, cloudinary, cloudinaryOk, dataDir }) {
+  const FILE = path.join(dataDir, 'stop.json');
+  const CLOUD_ID = 'traketeros_data/stop';
+
+  // salas: code -> sala (en curso) · jugadores: id -> stats · cache: clave -> veredicto · historial: partidas terminadas
+  const vacio = () => ({ version: 1, salas: {}, jugadores: {}, cache: {}, historial: [] });
+  let st = vacio();
+
+  // ---------- Persistencia (disco + Cloudinary, como el resto de la web) ----------
+  function normalizar(raw) {
+    const s = vacio();
+    if (!raw || typeof raw !== 'object') return s;
+    for (const k of ['salas', 'jugadores', 'cache']) if (raw[k] && typeof raw[k] === 'object') s[k] = raw[k];
+    if (Array.isArray(raw.historial)) s.historial = raw.historial.slice(0, MAX_HISTORIAL);
+    return s;
+  }
+  function saveLocal() {
+    try {
+      fs.mkdirSync(dataDir, { recursive: true });
+      const tmp = FILE + '.tmp';
+      fs.writeFileSync(tmp, JSON.stringify(st), 'utf8');
+      fs.renameSync(tmp, FILE);
+    } catch (e) { console.error('STOP: no se pudo guardar localmente:', e.message || e); }
+  }
+  let cloudBusy = false, cloudDirty = false, cloudTimer = null, localTimer = null;
+  async function saveCloud() {
+    if (!cloudinaryOk) return;
+    if (cloudBusy) { cloudDirty = true; return; }
+    cloudBusy = true;
+    try {
+      do {
+        cloudDirty = false;
+        const b64 = Buffer.from(JSON.stringify(st)).toString('base64');
+        await cloudinary.uploader.upload(`data:application/json;base64,${b64}`, {
+          resource_type: 'raw', public_id: CLOUD_ID, overwrite: true, invalidate: true
+        });
+      } while (cloudDirty);
+    } catch (e) { console.error('STOP: no se pudo respaldar en Cloudinary:', e.message || e); }
+    finally { cloudBusy = false; }
+  }
+  // Guardado diferido (mientras se escribe) e inmediato (cierres de ronda, resultados, podio)
+  function guardar(inmediato = false) {
+    if (inmediato) {
+      clearTimeout(localTimer); localTimer = null; saveLocal();
+      clearTimeout(cloudTimer); cloudTimer = null; saveCloud();
+      return;
     }
-    return t;
+    if (!localTimer) localTimer = setTimeout(() => { localTimer = null; saveLocal(); }, 1500);
+    if (!cloudTimer) cloudTimer = setTimeout(() => { cloudTimer = null; saveCloud(); }, 20000);
   }
-  const TOKEN = tokenDispositivo();
-
-  const S = {
-    info: null, yo: null, usuarios: [], salaActiva: null,
-    code: null, sala: null, es: null, conectado: false,
-    vista: 'menu', vistaArg: null,
-    renderKey: '', borrador: {}, saveTimer: null, guardando: false,
-    ruletaVista: {}, resultados: null, resVersion: -1, resTab: 0, cargandoRes: false,
-    configVista: '', confetiHecho: {}
-  };
-
-  // ---------- API ----------
-  async function api(url, opts = {}) {
-    let res;
-    try { res = await fetch(url, { cache: 'no-store', ...opts }); }
-    catch { throw new Error('Sin conexión. Revisa tu Internet.'); }
-    const d = await res.json().catch(() => ({}));
-    if (!res.ok) { const e = new Error(d.error || 'Algo ha fallado.'); e.data = d; e.status = res.status; throw e; }
-    return d;
-  }
-  const post = (url, body = {}) => api(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: TOKEN, ...body }) });
-  const postSala = (accion, body = {}) => post(`/api/stop/${accion}`, { code: S.code, ...body });
-
-  function toast(msg, tipo = '') {
-    const t = $('toast');
-    t.textContent = msg;
-    t.className = 'stp-toast ' + tipo;
-    t.hidden = false;
-    clearTimeout(toast.timer);
-    toast.timer = setTimeout(() => { t.hidden = true; }, 3200);
-  }
-  async function accion(fn, okMsg) {
-    try { const r = await fn(); if (okMsg) toast(okMsg, 'ok'); return r; }
-    catch (e) { toast(e.message, 'err'); if (e.data && e.data.identidad) cargarYo().then(render); return null; }
-  }
-
-  // ---------- Helpers visuales ----------
-  const catInfo = (id) => (S.info.categorias.find((c) => c.id === id) || { id, nombre: id, emoji: '❓' });
-  function avatar(j, size = 44) {
-    const nombre = j?.name || '?';
-    let h = 0;
-    for (const ch of nombre) h = (h * 31 + ch.charCodeAt(0)) % 360;
-    if (j?.foto) return `<span class="stp-av" style="--s:${size}px"><img src="${esc(j.foto)}" alt="" loading="lazy"></span>`;
-    return `<span class="stp-av" style="--s:${size}px;--h:${h}"><b>${esc(nombre.charAt(0).toUpperCase())}</b></span>`;
-  }
-  const jugador = (id) => (S.sala?.jugadores || []).find((j) => j.id === id) || { id, name: id };
-  const ESTADO = {
-    solo: { cls: 'oro', txt: 'Única válida' }, unica: { cls: 'verde', txt: 'Correcta y única' },
-    repetida: { cls: 'azul', txt: 'Correcta y repetida' }, incorrecta: { cls: 'rojo', txt: 'Incorrecta' },
-    dudosa: { cls: 'amarillo', txt: 'Dudosa' }, vacia: { cls: 'gris', txt: 'Vacía' }
-  };
-  const claseCelda = (c) => (ESTADO[c.estado === 'correcta' ? c.tipo : c.estado] || ESTADO.vacia).cls;
-  const textoEstado = (c) => (ESTADO[c.estado === 'correcta' ? c.tipo : c.estado] || ESTADO.vacia).txt;
-  function leyenda() {
-    return `<div class="stp-leyenda">${['solo', 'unica', 'repetida', 'incorrecta', 'dudosa', 'vacia'].map((k) => `<span class="stp-chip-color ${ESTADO[k].cls}">${ESTADO[k].txt}</span>`).join('')}</div>`;
-  }
-  function cabecera(extra = '') {
-    const yo = S.yo;
-    return `<div class="stp-top">
-      <button class="stp-logo" type="button" data-ir="menu" aria-label="Menú del STOP"><span>STOP</span> TRAKETERO</button>
-      ${yo ? `<span class="stp-yo">${avatar(yo, 32)}<b>${esc(yo.name)}</b></span>` : ''}
-      ${extra}
-    </div>`;
-  }
-  function enlazarIr(root = app) {
-    root.querySelectorAll('[data-ir]').forEach((b) => b.addEventListener('click', () => {
-      if (S.code && b.dataset.ir === 'menu' && S.sala && S.sala.fase !== 'final') {
-        // Desde una partida el logo no te saca: solo cambia de pantalla si sales
-        return toast('Estás en una partida. Usa "Salir" si te quieres ir.', '');
+  const listo = (async () => {
+    if (cloudinaryOk) {
+      try {
+        const info = await cloudinary.api.resource(CLOUD_ID, { resource_type: 'raw' });
+        const r = await fetch(info.secure_url, { cache: 'no-store' });
+        if (r.ok) { st = normalizar(await r.json()); saveLocal(); return; }
+      } catch { /* primera vez o sin conexión: se mira el disco */ }
+    }
+    try { st = normalizar(JSON.parse(fs.readFileSync(FILE, 'utf8'))); } catch { st = vacio(); }
+  })().then(() => {
+    // Si el servidor se reinició a mitad de una corrección, se retoma sola
+    for (const sala of Object.values(st.salas)) {
+      if (sala.fase === 'corrigiendo') setTimeout(() => corregir(sala), 3000);
+      for (const ev of Object.values(sala.evals || {})) {
+        if (ev.reclamacion && ev.reclamacion.estado === 'revisando') setTimeout(() => revisarReclamacion(sala, ev.id), 4000);
       }
-      if (b.dataset.ir === 'menu' && S.code) desconectar();
-      irA(b.dataset.ir, b.dataset.arg);
-    }));
-  }
-  function irA(vista, arg) {
-    S.vista = vista; S.vistaArg = arg ?? null; S.renderKey = '';
-    render();
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  }
-
-  // ---------- Identidad ----------
-  async function cargarYo() {
-    const d = await api(`/api/stop/yo?token=${TOKEN}`);
-    S.yo = d.yo; S.usuarios = d.usuarios || []; S.salaActiva = d.salaActiva;
-    return d;
-  }
-  function vistaIdentidad() {
-    app.innerHTML = cabecera() + `<section class="stp-card stp-centro">
-      <h2 class="stp-h">¿Quién eres?</h2>
-      <p class="hint">Juegas con tu nombre del <b>Traketímetro</b> (el mismo de TKT365). Solo se elige una vez en este dispositivo y nadie más puede usarlo.</p>
-      ${S.usuarios.length ? `<select id="selYo" class="stp-input"><option value="">Elige tu nombre…</option>${S.usuarios.map((u) => `<option value="${esc(u.id)}">${esc(u.name)}</option>`).join('')}</select>
-      <button class="btn submit" id="btnSoy" type="button">Soy yo ✅</button>` : '<p class="stp-vacio">No queda ningún nombre libre.</p>'}
-      <p class="hint">¿No sales? Apúntate en <a href="tkt365.html">TKT365</a> y vuelve.</p>
-    </section>`;
-    enlazarIr();
-    const b = $('btnSoy');
-    if (b) b.addEventListener('click', async () => {
-      const id = $('selYo').value;
-      if (!id) return toast('Elige tu nombre en la lista.', 'err');
-      b.disabled = true;
-      const r = await accion(() => post('/api/tkt365/claim', { user: id }));
-      if (r) { store.set('trake-name', r.name); await cargarYo(); await arrancar(); } else b.disabled = false;
-    });
-  }
-
-  // ---------- Menú ----------
-  function vistaMenu() {
-    app.innerHTML = cabecera() + `
-    <section class="stp-hero">
-      <h1 class="stp-titulo"><span>STOP</span><br>TRAKETERO</h1>
-      <p class="stp-sub">El STOP de toda la vida, online y con <b>árbitro de IA</b>. Sin tiempo: la ronda acaba cuando alguien grita ✋ STOP.</p>
-      ${S.info && !S.info.ia ? '<p class="stp-aviso">⚠️ El árbitro IA no está configurado en el servidor: se puede jugar, pero la corrección final no arrancará hasta que el admin ponga la clave.</p>' : ''}
-    </section>
-    ${S.salaActiva ? `<button class="stp-volver" id="btnVolver" type="button">🔄 Volver a tu partida <b>${esc(S.salaActiva)}</b></button>` : ''}
-    <section class="stp-menu">
-      <button class="stp-gordo rosa" id="btnCrear" type="button">➕ Crear partida</button>
-      <form class="stp-unirse" id="formUnirse">
-        <input id="inCodigo" class="stp-input stp-codigo-in" maxlength="6" placeholder="CÓDIGO" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Código de sala">
-        <button class="stp-gordo azul" type="submit">🚪 Unirse</button>
-      </form>
-      <div class="stp-menu-grid">
-        <button class="stp-tile" data-ir="ranking" type="button">🏆<span>Clasificación</span></button>
-        <button class="stp-tile" data-ir="historial" type="button">📜<span>Historial</span></button>
-        <button class="stp-tile" data-ir="stats" type="button">📊<span>Estadísticas</span></button>
-        <button class="stp-tile" data-ir="logros" type="button">🏅<span>Logros</span></button>
-        <button class="stp-tile" data-ir="reglas" type="button">📖<span>Reglas</span></button>
-      </div>
-    </section>`;
-    enlazarIr();
-    $('btnCrear').addEventListener('click', async (ev) => {
-      ev.currentTarget.disabled = true;
-      const r = await accion(() => post('/api/stop/crear'));
-      if (r) conectar(r.code); else ev.currentTarget.disabled = false;
-    });
-    $('formUnirse').addEventListener('submit', async (ev) => {
-      ev.preventDefault();
-      const code = $('inCodigo').value.trim().toUpperCase();
-      if (code.length !== 6) return toast('El código tiene 6 caracteres.', 'err');
-      const r = await accion(() => post('/api/stop/unirse', { code }));
-      if (r) conectar(r.code);
-    });
-    $('inCodigo').addEventListener('input', (e) => { e.target.value = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''); });
-    const v = $('btnVolver');
-    if (v) v.addEventListener('click', async () => { const r = await accion(() => post('/api/stop/unirse', { code: S.salaActiva })); if (r) conectar(r.code); });
-  }
-
-  // ---------- Conexión en directo ----------
-  function conectar(code) {
-    desconectar();
-    S.code = code; S.sala = null; S.renderKey = ''; S.resVersion = -1; S.resultados = null;
-    const url = new URL(location.href);
-    url.searchParams.set('sala', code);
-    history.replaceState(null, '', url);
-    const es = new EventSource(`/api/stop/stream?code=${encodeURIComponent(code)}&token=${TOKEN}`);
-    S.es = es;
-    es.onopen = () => { S.conectado = true; pintarConexion(); };
-    es.onmessage = (e) => {
-      try { S.sala = JSON.parse(e.data); } catch { return; }
-      S.conectado = true;
-      render();
-    };
-    es.addEventListener('expulsado', () => {
-      desconectar();
-      toast('El anfitrión te ha sacado de la sala.', 'err');
-      irA('menu');
-    });
-    es.onerror = () => {
-      S.conectado = false;
-      pintarConexion();
-      if (es.readyState === EventSource.CLOSED) {
-        // La sala ya no existe o ya no estás en ella
-        setTimeout(async () => {
-          if (S.es !== es) return;
-          try {
-            await cargarYo();
-            if (S.salaActiva === code) conectar(code);
-            else { desconectar(); toast('La sala se ha cerrado.', 'err'); irA('menu'); }
-          } catch { setTimeout(() => S.es === es && conectar(code), 3000); }
-        }, 1500);
-      }
-    };
-  }
-  function desconectar() {
-    if (S.es) { S.es.close(); S.es = null; }
-    S.code = null; S.sala = null; S.conectado = false;
-    const url = new URL(location.href);
-    if (url.searchParams.has('sala')) { url.searchParams.delete('sala'); history.replaceState(null, '', url); }
-  }
-  function pintarConexion() {
-    const b = $('estadoConexion');
-    if (b) { b.className = 'stp-conexion ' + (S.conectado ? 'on' : 'off'); b.textContent = S.conectado ? '● En directo' : '● Reconectando…'; }
-  }
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && S.code && S.es && S.es.readyState === EventSource.CLOSED) conectar(S.code);
+    }
   });
 
-  // ---------- Render principal ----------
-  function render() {
-    if (!S.info) return;
-    if (!S.yo) return vistaIdentidad();
-    if (S.code) {
-      if (!S.sala) { app.innerHTML = cabecera() + '<p class="stp-cargando">Entrando en la sala…</p>'; enlazarIr(); return; }
-      const f = S.sala.fase;
-      if (f === 'sala') return vistaSala();
-      if (f === 'jugando') return vistaJuego();
-      if (f === 'pausa') return vistaPausa();
-      if (f === 'corrigiendo') return vistaCorrigiendo();
-      if (f === 'resultados') return vistaResultados();
-      if (f === 'final') return S.vista === 'verRespuestas' ? vistaResultados(true) : vistaFinal();
-    }
-    const v = S.vista;
-    if (v === 'ranking') return vistaRanking();
-    if (v === 'historial') return vistaHistorial();
-    if (v === 'partida') return vistaPartidaHistorial(S.vistaArg);
-    if (v === 'stats') return vistaStats(S.vistaArg);
-    if (v === 'logros') return vistaLogros(S.vistaArg);
-    if (v === 'reglas') return vistaReglas();
-    return vistaMenu();
+  // ---------- IA ----------
+  function proveedorIA() {
+    const forzado = String(process.env.STOP_IA_PROVEEDOR || '').toLowerCase();
+    const tiene = { anthropic: !!process.env.ANTHROPIC_API_KEY, gemini: !!process.env.GEMINI_API_KEY, openai: !!process.env.OPENAI_API_KEY };
+    if (forzado && tiene[forzado]) return forzado;
+    return ['anthropic', 'gemini', 'openai'].find((p) => tiene[p]) || null;
   }
-  const barraSala = () => `<span class="stp-conexion ${S.conectado ? 'on' : 'off'}" id="estadoConexion">${S.conectado ? '● En directo' : '● Reconectando…'}</span>`;
-
-  // ---------- SALA DE ESPERA ----------
-  function vistaSala() {
-    const s = S.sala;
-    const key = 'sala|' + s.code;
-    if (S.renderKey !== key) {
-      S.renderKey = key; S.configVista = '';
-      const link = `${location.origin}/stop.html?sala=${s.code}`;
-      app.innerHTML = cabecera(barraSala()) + `
-      <section class="stp-sala">
-        <div class="stp-card stp-codigo-card">
-          <small>CÓDIGO DE LA SALA</small>
-          <div class="stp-codigo">${esc(s.code)}</div>
-          <div class="stp-qr" id="qr" aria-label="Código QR para unirse"></div>
-          <div class="stp-fila">
-            <button class="btn" id="btnCopiar" type="button">🔗 Copiar enlace</button>
-            ${navigator.share ? '<button class="btn" id="btnCompartir" type="button">📤 Invitar</button>' : ''}
-          </div>
-          <small class="stp-link">${esc(link)}</small>
-        </div>
-        <div class="stp-card">
-          <h2 class="stp-h">Jugadores <span id="cuentaJug"></span></h2>
-          <ul class="stp-jugadores" id="listaJug"></ul>
-        </div>
-        <div class="stp-card" id="cajaConfig"></div>
-        <div class="stp-acciones" id="accionesSala"></div>
-      </section>`;
-      enlazarIr();
-      pintarQR(link);
-      $('btnCopiar').addEventListener('click', async () => {
-        try { await navigator.clipboard.writeText(link); toast('Enlace copiado 📋', 'ok'); } catch { prompt('Copia el enlace:', link); }
+  async function llamarIA(system, user, maxTokens = 8000) {
+    const prov = proveedorIA();
+    if (!prov) throw new Error('No hay ninguna IA configurada (falta ANTHROPIC_API_KEY, GEMINI_API_KEY u OPENAI_API_KEY).');
+    const modelo = process.env.STOP_IA_MODELO;
+    const signal = AbortSignal.timeout(120000);
+    let r, d;
+    if (prov === 'anthropic') {
+      r = await fetch('https://api.anthropic.com/v1/messages', {
+        method: 'POST', signal,
+        headers: { 'content-type': 'application/json', 'x-api-key': process.env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' },
+        body: JSON.stringify({ model: modelo || 'claude-haiku-5-5', max_tokens: maxTokens, temperature: 0, system, messages: [{ role: 'user', content: user }] })
       });
-      const c = $('btnCompartir');
-      if (c) c.addEventListener('click', () => navigator.share({ title: 'STOP Traketero', text: `¡Únete a mi STOP! Código ${s.code}`, url: link }).catch(() => {}));
+      d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(`IA (${r.status}): ${d?.error?.message || 'error'}`);
+      return (d.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('');
     }
-    pintarJugadoresSala();
-    pintarConfig();
-    pintarAccionesSala();
-  }
-  function pintarQR(link) {
-    const box = $('qr');
-    const intento = (n) => {
-      if (window.qrcode) {
-        const q = window.qrcode(0, 'M');
-        q.addData(link); q.make();
-        box.innerHTML = q.createSvgTag({ cellSize: 4, margin: 2, scalable: true });
-      } else if (n < 20) setTimeout(() => intento(n + 1), 250);
-      else box.innerHTML = '<small>(QR no disponible: usa el enlace)</small>';
-    };
-    intento(0);
-  }
-  function pintarJugadoresSala() {
-    const s = S.sala;
-    $('cuentaJug').textContent = `(${s.jugadores.length}/${s.maxJugadores})`;
-    $('listaJug').innerHTML = s.jugadores.map((j) => `<li class="${j.online ? '' : 'offline'}">
-      ${avatar(j)}<span class="stp-jn"><b>${esc(j.name)}</b>${j.id === s.host ? ' 👑' : ''}<small>${j.online ? '🟢 conectado' : '⚪ desconectado'}</small></span>
-      <span class="stp-listo ${j.listo || j.id === s.host ? 'si' : ''}">${j.id === s.host ? 'Anfitrión' : (j.listo ? '✅ Listo' : '⏳ Esperando')}</span>
-      ${s.esHost && j.id !== s.yo ? `<button class="stp-mini rojo" data-echar="${esc(j.id)}" type="button" aria-label="Echar a ${esc(j.name)}">✕</button>` : ''}
-    </li>`).join('');
-    $('listaJug').querySelectorAll('[data-echar]').forEach((b) => b.addEventListener('click', () => {
-      const j = jugador(b.dataset.echar);
-      if (confirm(`¿Echar a ${j.name} de la sala?`)) accion(() => postSala('expulsar', { jugador: b.dataset.echar }));
-    }));
-  }
-  function pintarAccionesSala() {
-    const s = S.sala;
-    const yo = s.jugadores.find((j) => j.id === s.yo);
-    const act = s.jugadores.filter((j) => !j.fuera);
-    const faltan = act.filter((j) => !j.listo && j.id !== s.host);
-    const puede = act.length >= s.minJugadores && !faltan.length;
-    $('accionesSala').innerHTML = (s.esHost
-      ? `<button class="stp-gordo rosa" id="btnEmpezar" type="button" ${puede ? '' : 'disabled'}>🚀 ¡Empezar partida!</button>
-         <small class="stp-nota">${act.length < s.minJugadores ? `Hacen falta al menos ${s.minJugadores} jugadores.` : faltan.length ? `Esperando a: ${faltan.map((j) => esc(j.name)).join(', ')}` : '¡Todo el mundo listo!'}</small>`
-      : `<button class="stp-gordo ${yo?.listo ? 'gris' : 'verde'}" id="btnListo" type="button">${yo?.listo ? '⏸️ No estoy listo' : '✅ ¡Estoy listo!'}</button>
-         <small class="stp-nota">La partida la empieza el anfitrión 👑 cuando estéis todos listos.</small>`) +
-      `<button class="btn ghost" id="btnSalir" type="button">🚪 Salir de la sala</button>`;
-    const e = $('btnEmpezar');
-    if (e) e.addEventListener('click', () => accion(() => postSala('empezar')));
-    const l = $('btnListo');
-    if (l) l.addEventListener('click', () => accion(() => postSala('listo', { listo: !yo?.listo })));
-    $('btnSalir').addEventListener('click', salirSala);
-  }
-  async function salirSala() {
-    const enJuego = S.sala && S.sala.fase !== 'sala' && S.sala.fase !== 'final';
-    if (!confirm(enJuego ? '¿Seguro que te vas de la partida? Tus respuestas se quedan guardadas y puedes volver con el código.' : '¿Salir de la sala?')) return;
-    await accion(() => postSala('salir'));
-    desconectar();
-    await cargarYo().catch(() => {});
-    irA('menu');
-  }
-
-  // ---- Configuración (el anfitrión la cambia, el resto la ve) ----
-  function pintarConfig() {
-    const s = S.sala;
-    const caja = $('cajaConfig');
-    const firma = JSON.stringify(s.config) + s.esHost;
-    if (S.configVista === firma) return;
-    if (s.esHost && caja.contains(document.activeElement) && document.activeElement.tagName === 'INPUT' && document.activeElement.type === 'number') return; // no pisar lo que escribe
-    S.configVista = firma;
-    const c = s.config;
-    const I = S.info;
-    const dis = s.esHost ? '' : 'disabled';
-    caja.innerHTML = `<h2 class="stp-h">⚙️ Configuración ${s.esHost ? '' : '<small>(la elige el anfitrión)</small>'}</h2>
-      <div class="stp-cfg">
-        <div class="stp-cfg-bloque"><h3>Rondas</h3>
-          <div class="stp-chips">${[3, 5, 10, 15, 20].map((n) => `<button type="button" class="stp-chip ${c.rondas === n ? 'on' : ''}" data-rondas="${n}" ${dis}>${n}</button>`).join('')}
-          <label class="stp-num">Otro: <input type="number" min="1" max="30" id="cfgRondas" value="${c.rondas}" ${dis} inputmode="numeric"></label></div>
-        </div>
-        <div class="stp-cfg-bloque"><h3>Categorías <small>${c.categorias.length} elegidas · ${c.porRonda} por ronda</small></h3>
-          ${s.esHost ? `<div class="stp-fila">
-            <button type="button" class="stp-mini" id="catTodas">Todas</button>
-            <button type="button" class="stp-mini" id="catAzar">🎲 Al azar</button>
-            <button type="button" class="stp-mini" id="catNinguna">Quitar todas</button></div>` : ''}
-          <div class="stp-cats">${I.categorias.map((k) => `<button type="button" class="stp-cat ${c.categorias.includes(k.id) ? 'on' : ''}" data-cat="${k.id}" ${dis}>${k.emoji} ${esc(k.nombre)}</button>`).join('')}</div>
-          <label class="stp-rango">Categorías por ronda: <b id="porRondaVal">${c.porRonda}</b>
-            <input type="range" min="1" max="${c.categorias.length}" value="${c.porRonda}" id="cfgPorRonda" ${dis}></label>
-          <div class="stp-chips">
-            <button type="button" class="stp-chip ${c.modoCategorias === 'fijas' ? 'on' : ''}" data-modo="fijas" ${dis}>📌 Las mismas toda la partida</button>
-            <button type="button" class="stp-chip ${c.modoCategorias === 'aleatorias' ? 'on' : ''}" data-modo="aleatorias" ${dis}>🔀 Cambian cada ronda</button>
-          </div>
-        </div>
-        <div class="stp-cfg-bloque"><h3>Letras <small>${c.letras.length} posibles</small></h3>
-          ${s.esHost ? `<div class="stp-fila">
-            <button type="button" class="stp-mini" id="letTodas">Todas</button>
-            <button type="button" class="stp-mini" id="letFaciles">Quitar difíciles (${I.dificiles.join(' ')})</button>
-            <button type="button" class="stp-mini" id="letEnie">${c.letras.includes('Ñ') ? 'Quitar la Ñ' : 'Poner la Ñ'}</button></div>` : ''}
-          <div class="stp-letras">${I.letras.map((l) => `<button type="button" class="stp-letra ${c.letras.includes(l) ? 'on' : ''}" data-letra="${l}" ${dis}>${l}</button>`).join('')}</div>
-        </div>
-        <div class="stp-cfg-bloque"><h3>Puntuación</h3>
-          <div class="stp-puntos">
-            <label><span class="stp-chip-color oro">Única válida</span><input type="number" min="0" max="1000" data-pts="unico" value="${c.puntos.unico}" ${dis}></label>
-            <label><span class="stp-chip-color verde">Nadie más la tiene</span><input type="number" min="0" max="1000" data-pts="nuevo" value="${c.puntos.nuevo}" ${dis}></label>
-            <label><span class="stp-chip-color azul">Repetida</span><input type="number" min="0" max="1000" data-pts="repetida" value="${c.puntos.repetida}" ${dis}></label>
-          </div>
-          <small class="stp-nota">Incorrecta, inventada, vacía o con otra letra: 0 puntos. Pulsar STOP no da puntos.</small>
-        </div>
-        <div class="stp-cfg-bloque"><h3>Reglas</h3>
-          <label class="stp-switch"><input type="checkbox" id="cfgVacias" ${c.stopConVacias ? 'checked' : ''} ${dis}><span></span>Permitir pulsar STOP con categorías vacías</label>
-          <p class="stp-nota">Reclamaciones: se resuelven con…</p>
-          <label class="stp-switch"><input type="checkbox" data-res="ia" ${c.resolucion.ia ? 'checked' : ''} ${dis}><span></span>🤖 Segunda revisión de la IA (+ Wikipedia)</label>
-          <label class="stp-switch"><input type="checkbox" data-res="votacion" ${c.resolucion.votacion ? 'checked' : ''} ${dis}><span></span>🗳️ Votación entre los jugadores</label>
-          <label class="stp-switch"><input type="checkbox" data-res="anfitrion" ${c.resolucion.anfitrion ? 'checked' : ''} ${dis}><span></span>👑 El anfitrión puede decidir a mano</label>
-        </div>
-      </div>`;
-    if (!s.esHost) return;
-    const enviar = (cambio) => {
-      Object.assign(S.sala.config, cambio);
-      clearTimeout(pintarConfig.t);
-      pintarConfig.t = setTimeout(() => accion(() => postSala('config', { config: S.sala.config })), 250);
-    };
-    caja.querySelectorAll('[data-rondas]').forEach((b) => b.addEventListener('click', () => enviar({ rondas: Number(b.dataset.rondas) })));
-    $('cfgRondas').addEventListener('change', (e) => enviar({ rondas: Math.max(1, Math.min(30, Number(e.target.value) || 1)) }));
-    caja.querySelectorAll('[data-cat]').forEach((b) => b.addEventListener('click', () => {
-      const set = new Set(c.categorias);
-      if (set.has(b.dataset.cat)) { if (set.size === 1) return toast('Tiene que haber al menos una categoría.', 'err'); set.delete(b.dataset.cat); } else set.add(b.dataset.cat);
-      const cats = I.categorias.map((k) => k.id).filter((k) => set.has(k));
-      enviar({ categorias: cats, porRonda: Math.min(c.porRonda, cats.length) || 1 });
-    }));
-    $('catTodas').addEventListener('click', () => enviar({ categorias: I.categorias.map((k) => k.id) }));
-    $('catNinguna').addEventListener('click', () => enviar({ categorias: [I.categorias[0].id], porRonda: 1 }));
-    $('catAzar').addEventListener('click', () => {
-      const n = Number(prompt('¿Cuántas categorías al azar?', String(Math.min(12, I.categorias.length))));
-      if (!n) return;
-      const az = I.categorias.map((k) => k.id).sort(() => Math.random() - 0.5).slice(0, Math.max(1, Math.min(25, n)));
-      enviar({ categorias: I.categorias.map((k) => k.id).filter((k) => az.includes(k)), porRonda: az.length });
-    });
-    const pr = $('cfgPorRonda');
-    pr.addEventListener('input', () => { $('porRondaVal').textContent = pr.value; });
-    pr.addEventListener('change', () => enviar({ porRonda: Number(pr.value) }));
-    caja.querySelectorAll('[data-modo]').forEach((b) => b.addEventListener('click', () => enviar({ modoCategorias: b.dataset.modo })));
-    caja.querySelectorAll('[data-letra]').forEach((b) => b.addEventListener('click', () => {
-      const set = new Set(c.letras);
-      if (set.has(b.dataset.letra)) { if (set.size === 1) return toast('Deja al menos una letra.', 'err'); set.delete(b.dataset.letra); } else set.add(b.dataset.letra);
-      enviar({ letras: I.letras.filter((l) => set.has(l)) });
-    }));
-    $('letTodas').addEventListener('click', () => enviar({ letras: I.letras.slice() }));
-    $('letFaciles').addEventListener('click', () => enviar({ letras: c.letras.filter((l) => !I.dificiles.includes(l)).length ? c.letras.filter((l) => !I.dificiles.includes(l)) : I.letras.filter((l) => !I.dificiles.includes(l)) }));
-    $('letEnie').addEventListener('click', () => enviar({ letras: c.letras.includes('Ñ') ? c.letras.filter((l) => l !== 'Ñ') : I.letras.filter((l) => l === 'Ñ' || c.letras.includes(l)) }));
-    caja.querySelectorAll('[data-pts]').forEach((inp) => inp.addEventListener('change', () => enviar({ puntos: { ...c.puntos, [inp.dataset.pts]: Math.max(0, Number(inp.value) || 0) } })));
-    $('cfgVacias').addEventListener('change', (e) => enviar({ stopConVacias: e.target.checked }));
-    caja.querySelectorAll('[data-res]').forEach((inp) => inp.addEventListener('change', () => enviar({ resolucion: { ...c.resolucion, [inp.dataset.res]: inp.checked } })));
-  }
-
-  // ---------- JUEGO ----------
-  const draftKey = (n) => `stop-borrador-${S.code}-${n}`;
-  function vistaJuego() {
-    const s = S.sala, r = s.ronda;
-    const key = `juego|${s.code}|${r.n}`;
-    if (S.renderKey !== key) {
-      S.renderKey = key;
-      // Borrador: lo del servidor + lo local (por si se recargó a mitad de escribir)
-      let local = {};
-      try { local = JSON.parse(store.get(draftKey(r.n)) || '{}'); } catch { /* nada */ }
-      S.borrador = { ...r.mias };
-      for (const [k, v] of Object.entries(local)) if (v && !S.borrador[k]) S.borrador[k] = v;
-      const leer = !r.participo;
-      app.innerHTML = cabecera(barraSala()) + `
-      <section class="stp-juego">
-        <div class="stp-juego-top">
-          <div class="stp-letra-grande" id="letraGrande" aria-label="Letra ${esc(r.letra)}">${esc(r.letra)}</div>
-          <div class="stp-ronda-info"><b>Ronda ${r.n} de ${s.totalRondas}</b>
-            <span id="guardado" class="stp-guardado">${leer ? '👀 Mirando' : '💾 Guardado automático'}</span></div>
-        </div>
-        <div class="stp-progreso-jug" id="progJug"></div>
-        ${leer ? '<p class="stp-aviso">Has entrado con la ronda empezada: esta la ves desde fuera, juegas la siguiente.</p>' : ''}
-        <form class="stp-form" id="formResp" autocomplete="off" onsubmit="return false">
-          ${r.cats.map((c, i) => { const k = catInfo(c); return `<label class="stp-campo">
-            <span>${k.emoji} ${esc(k.nombre)}</span>
-            <input type="text" data-cat="${c}" value="${esc(S.borrador[c] || '')}" maxlength="${['isla', 'excusa'].includes(c) ? 120 : 60}"
-              autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="${i === r.cats.length - 1 ? 'done' : 'next'}"
-              inputmode="text" data-lpignore="true" data-1p-ignore placeholder="${esc(r.letra)}…" ${leer ? 'disabled' : ''}>
-          </label>`; }).join('')}
-        </form>
-        <div class="stp-votar" id="cajaVotar"></div>
-        <div class="stp-stop-dock" id="stopDock">
-          <button class="stp-stop" id="btnStop" type="button" ${leer ? 'disabled' : ''}>✋ STOP</button>
-          <small id="stopNota"></small>
-        </div>
-      </section>`;
-      enlazarIr();
-      const inputs = [...app.querySelectorAll('#formResp input')];
-      inputs.forEach((inp, i) => {
-        inp.addEventListener('input', () => { S.borrador[inp.dataset.cat] = inp.value; store.set(draftKey(r.n), JSON.stringify(S.borrador)); programarGuardado(); pintarStop(); });
-        inp.addEventListener('keydown', (e) => {
-          if (e.key !== 'Enter') return;
-          e.preventDefault();
-          const sig = inputs[i + 1];
-          if (sig) { sig.focus(); sig.scrollIntoView({ block: 'center', behavior: 'smooth' }); } else inp.blur();
-        });
+    if (prov === 'gemini') {
+      const m = modelo || 'gemini-2.5-flash';
+      r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent`, {
+        method: 'POST', signal,
+        headers: { 'content-type': 'application/json', 'x-goog-api-key': process.env.GEMINI_API_KEY },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: system }] },
+          contents: [{ role: 'user', parts: [{ text: user }] }],
+          // Los modelos que "piensan" gastan parte de este límite pensando: se deja margen de sobra
+          generationConfig: { temperature: 0, maxOutputTokens: Math.max(32768, maxTokens), responseMimeType: 'application/json' }
+        })
       });
-      $('btnStop').addEventListener('click', pulsarStop);
-      // Ruleta: solo la primera vez que ves esta ronda (y si acaba de empezar)
-      const rk = `${s.code}|${r.n}`;
-      if (!S.ruletaVista[rk] && Date.now() - r.inicio < 25000) { S.ruletaVista[rk] = true; ruleta(r.letra, inputs); }
-      else S.ruletaVista[rk] = true;
+      d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(`IA (${r.status}): ${d?.error?.message || 'error'}`);
+      // Fuera las partes de "pensamiento": solo interesa el JSON final
+      const texto = (d.candidates?.[0]?.content?.parts || []).filter((p) => !p.thought).map((p) => p.text || '').join('');
+      if (!texto && d.candidates?.[0]?.finishReason) throw new Error(`IA sin respuesta (${d.candidates[0].finishReason})`);
+      return texto;
     }
-    pintarProgresoJugadores();
-    pintarStop();
-    pintarVotar();
-  }
-  function ruleta(letra, inputs) {
-    const ov = document.createElement('div');
-    ov.className = 'stp-ruleta';
-    ov.innerHTML = '<div class="stp-ruleta-caja"><small>LA LETRA ES…</small><div class="stp-ruleta-letra" id="rl">?</div></div>';
-    document.body.appendChild(ov);
-    inputs.forEach((i) => { i.dataset.prev = i.disabled ? '1' : ''; i.disabled = true; });
-    const letras = S.info.letras;
-    let paso = 0;
-    const total = 26;
-    const tick = () => {
-      const el = ov.querySelector('#rl');
-      paso++;
-      if (paso >= total) {
-        el.textContent = letra;
-        el.classList.add('final');
-        if (navigator.vibrate) navigator.vibrate(80);
-        setTimeout(() => {
-          ov.classList.add('fuera');
-          setTimeout(() => ov.remove(), 350);
-          inputs.forEach((i) => { if (!i.dataset.prev) i.disabled = false; });
-          if (inputs[0] && !inputs[0].disabled && matchMedia('(pointer:fine)').matches) inputs[0].focus();
-        }, 900);
-        return;
-      }
-      el.textContent = letras[Math.floor(Math.random() * letras.length)];
-      setTimeout(tick, 40 + paso * paso * 0.45);
-    };
-    tick();
-  }
-  function programarGuardado() {
-    const g = $('guardado');
-    if (g) { g.textContent = '✏️ Guardando…'; g.className = 'stp-guardado pend'; }
-    clearTimeout(S.saveTimer);
-    S.saveTimer = setTimeout(guardarYa, 400);
-  }
-  async function guardarYa() {
-    const s = S.sala;
-    if (!s || s.fase !== 'jugando') return;
-    const n = s.ronda.n;
-    try {
-      await postSala('respuestas', { ronda: n, respuestas: S.borrador });
-      const g = $('guardado');
-      if (g && S.sala?.ronda?.n === n) { g.textContent = '✅ Guardado'; g.className = 'stp-guardado ok'; }
-    } catch (e) {
-      const g = $('guardado');
-      if (g && !(e.data && e.data.cerrada)) { g.textContent = '⚠️ Sin guardar (reintentando)'; g.className = 'stp-guardado err'; clearTimeout(S.saveTimer); S.saveTimer = setTimeout(guardarYa, 2000); }
-    }
-  }
-  function rellenas() { return S.sala.ronda.cats.filter((c) => String(S.borrador[c] || '').trim()).length; }
-  function pintarStop() {
-    const s = S.sala, r = s.ronda, b = $('btnStop');
-    if (!b || !r.participo) return;
-    const n = rellenas(), tot = r.cats.length;
-    const ok = n === tot || s.config.stopConVacias;
-    b.disabled = !ok;
-    $('stopNota').textContent = n === tot ? '¡Todo relleno! Dale cuando quieras.' : (s.config.stopConVacias ? `${n}/${tot} rellenas (se permite STOP con vacías)` : `${n}/${tot} · rellena todas para poder pulsar STOP`);
-  }
-  async function pulsarStop() {
-    const b = $('btnStop');
-    b.disabled = true;
-    clearTimeout(S.saveTimer);
-    const r = await accion(() => postSala('stop', { ronda: S.sala.ronda.n, respuestas: S.borrador }));
-    if (!r) pintarStop(); else store.del(draftKey(S.sala?.ronda?.n));
-  }
-  function pintarProgresoJugadores() {
-    const s = S.sala, r = s.ronda;
-    $('progJug').innerHTML = s.jugadores.filter((j) => r.progreso[j.id] !== undefined).map((j) => {
-      const p = j.id === s.yo ? rellenas() : r.progreso[j.id];
-      const pct = Math.round((p / r.cats.length) * 100);
-      return `<div class="stp-pj ${j.online ? '' : 'offline'} ${j.fuera ? 'fuera' : ''}" title="${esc(j.name)}">
-        ${avatar(j, 36)}<span>${esc(j.name)}${j.id === s.host ? ' 👑' : ''}</span>
-        <i style="--p:${pct}%"></i><b>${p}/${r.cats.length}</b></div>`;
-    }).join('');
-  }
-  function pintarVotar() {
-    const s = S.sala, r = s.ronda;
-    $('cajaVotar').innerHTML = `<button class="stp-mini ${r.yoVoto ? 'on' : ''}" id="btnVotar" type="button">🗳️ ${r.yoVoto ? 'Quitar mi voto' : '¿Atascados? Votar cerrar la ronda'}</button>
-      <small>${r.votosCerrar}/${r.votosNecesarios} votos para cerrarla</small>`;
-    $('btnVotar').addEventListener('click', () => accion(() => postSala('votar-cierre', { voto: !r.yoVoto })));
-  }
-
-  // ---------- PAUSA ENTRE RONDAS ----------
-  function vistaPausa() {
-    const s = S.sala, r = s.ronda;
-    store.del(draftKey(r.n));
-    S.renderKey = 'pausa|' + r.n;
-    const hostOn = s.jugadores.find((j) => j.id === s.host)?.online;
-    app.innerHTML = cabecera(barraSala()) + `
-    <section class="stp-card stp-centro stp-pausa">
-      <div class="stp-stop-sello">✋ STOP</div>
-      <h2 class="stp-h">${r.porVoto ? 'Ronda cerrada por votación 🗳️' : `¡STOP de <b>${esc(r.stopPor?.name || '¿?')}</b>!`}</h2>
-      <p class="hint">Respuestas bloqueadas y guardadas. Nadie sabe todavía quién va ganando… 🤫</p>
-      <div class="stp-progreso-partida">${Array.from({ length: s.totalRondas }, (_, i) => `<span class="${i < s.rondasJugadas ? 'hecha' : ''}">${i < s.rondasJugadas ? '✔' : i + 1}</span>`).join('')}</div>
-      <p><b>${s.rondasJugadas} de ${s.totalRondas}</b> rondas jugadas</p>
-      ${s.esHost || !hostOn ? '<button class="stp-gordo rosa" id="btnSig" type="button">🎰 ¡Siguiente ronda!</button>' : '<p class="stp-nota">Esperando a que el anfitrión 👑 lance la siguiente ronda…</p>'}
-      <button class="btn ghost" id="btnSalir" type="button">🚪 Salir</button>
-    </section>`;
-    enlazarIr();
-    const b = $('btnSig');
-    if (b) b.addEventListener('click', () => { b.disabled = true; accion(() => postSala('siguiente')).then((x) => { if (!x) b.disabled = false; }); });
-    $('btnSalir').addEventListener('click', salirSala);
-  }
-
-  // ---------- CORRECCIÓN ----------
-  function vistaCorrigiendo() {
-    const s = S.sala, c = s.correccion || { total: 0, hechas: 0 };
-    const pct = c.total ? Math.round((c.hechas / c.total) * 100) : 0;
-    if (S.renderKey !== 'corr') {
-      S.renderKey = 'corr';
-      app.innerHTML = cabecera(barraSala()) + `<section class="stp-card stp-centro stp-corr">
-        <div class="stp-arbitro" aria-hidden="true">🧑‍⚖️<span>🔍</span></div>
-        <h2 class="stp-corr-t">EL ÁRBITRO IA ESTÁ CORRIGIENDO VUESTRAS RESPUESTAS</h2>
-        <div id="corrCuerpo"></div>
-      </section>`;
-      enlazarIr();
-    }
-    $('corrCuerpo').innerHTML = `
-      <div class="stp-barra"><i style="width:${pct}%"></i><b>${pct}%</b></div>
-      <p class="stp-paso">${esc(c.paso || '')}</p>
-      <div class="stp-corr-stats">
-        <div><b>${num(c.hechas)}</b><small>palabras analizadas</small></div>
-        <div><b>${num(c.pendientes)}</b><small>pendientes</small></div>
-        <div><b>${c.categoriasHechas || 0}/${c.totalCategorias || 0}</b><small>categorías</small></div>
-        <div><b>${c.rondasHechas || 0}/${c.totalRondas || 0}</b><small>rondas</small></div>
-      </div>
-      <small class="stp-nota">♻️ ${num(c.deCache)} ya conocidas · 🤖 ${num(c.llamadasIA)} consultas a la IA</small>
-      ${c.estado === 'error' ? `<div class="stp-error"><b>El árbitro se ha atascado 😵</b><p>${esc(c.error || '')}</p><p>No se ha perdido nada: las respuestas y lo ya corregido siguen guardados.</p>
-        <button class="stp-gordo rosa" id="btnReintentar" type="button">🔁 Reintentar corrección</button></div>` : ''}`;
-    const b = $('btnReintentar');
-    if (b) b.addEventListener('click', () => { b.disabled = true; accion(() => postSala('reintentar')); });
-  }
-
-  // ---------- RESULTADOS + RECLAMACIONES ----------
-  async function cargarResultados() {
-    if (S.cargandoRes) return;
-    S.cargandoRes = true;
-    try {
-      const d = await api(`/api/stop/resultados?code=${S.code}&token=${TOKEN}`);
-      S.resultados = d; S.resVersion = d.version;
-    } catch (e) { toast(e.message, 'err'); }
-    finally { S.cargandoRes = false; }
-    render();
-  }
-  function vistaResultados(soloLectura = false) {
-    const s = S.sala;
-    if (S.resVersion !== s.resultadosVersion || !S.resultados) {
-      if (!S.resultados) { app.innerHTML = cabecera(barraSala()) + '<p class="stp-cargando">Destapando respuestas…</p>'; enlazarIr(); }
-      cargarResultados();
-      if (!S.resultados) return;
-    }
-    const R = S.resultados;
-    const scrollY = window.scrollY;
-    S.renderKey = 'res';
-    const pend = [];
-    for (const r of R.rondas) for (const c of r.cats) for (const p of r.participantes) {
-      const x = r.celdas[c][p];
-      if (x.reclamacion && ['revisando', 'votacion', 'anfitrion'].includes(x.reclamacion.estado)) pend.push({ r, c, p, x });
-    }
-    app.innerHTML = cabecera(barraSala()) + `
-    <section class="stp-res">
-      <h2 class="section-title">Resultados <span>ronda a ronda</span></h2>
-      <p class="hint">${soloLectura ? 'Partida cerrada.' : 'El ganador se desvela cuando no quede ninguna reclamación pendiente. Toca una respuesta para ver la explicación o reclamar.'}</p>
-      ${leyenda()}
-      ${pend.length ? `<div class="stp-card stp-pend"><h3>⚖️ Pendientes (${pend.length})</h3>${pend.map(pendienteHTML).join('')}</div>` : ''}
-      <div class="stp-tabs" role="tablist">${R.rondas.map((r, i) => `<button type="button" class="tab ${i === S.resTab ? 'active' : ''}" data-tab="${i}">R${r.n} · <b>${esc(r.letra)}</b></button>`).join('')}</div>
-      <div id="tablaRes">${tablaRonda(R, R.rondas[S.resTab] || R.rondas[0], true)}</div>
-      <div class="stp-acciones">
-        ${soloLectura ? '<button class="stp-gordo rosa" id="btnVolverPodio" type="button">🏆 Volver al podio</button>'
-          : (s.esHost || !s.jugadores.find((j) => j.id === s.host)?.online
-            ? `<button class="stp-gordo rosa" id="btnFinal" type="button" ${pend.length ? 'disabled' : ''}>🏆 Destapar el podio</button>
-               <small class="stp-nota">${pend.length ? 'Primero hay que resolver las reclamaciones.' : '¿Todo el mundo conforme? ¡Al podio!'}</small>`
-            : '<p class="stp-nota">Cuando no queden reclamaciones, el anfitrión 👑 destapará el podio.</p>')}
-      </div>
-    </section>`;
-    enlazarIr();
-    window.scrollTo(0, scrollY);
-    app.querySelectorAll('[data-tab]').forEach((b) => b.addEventListener('click', () => { S.resTab = Number(b.dataset.tab); render(); }));
-    enlazarCeldas(R, soloLectura);
-    app.querySelectorAll('[data-votar]').forEach((b) => b.addEventListener('click', () => accion(() => postSala('votar', { id: b.dataset.votar, voto: b.dataset.v === '1' }))));
-    app.querySelectorAll('[data-resolver]').forEach((b) => b.addEventListener('click', () => accion(() => postSala('resolver', { id: b.dataset.resolver, valida: b.dataset.v === '1' }))));
-    const f = $('btnFinal');
-    if (f) f.addEventListener('click', () => { f.disabled = true; accion(() => postSala('finalizar')).then((x) => { if (!x) f.disabled = false; }); });
-    const vp = $('btnVolverPodio');
-    if (vp) vp.addEventListener('click', () => { S.vista = 'menu'; render(); });
-  }
-  function pendienteHTML({ r, c, p, x }) {
-    const s = S.sala, rec = x.reclamacion;
-    const j = jugador(p);
-    const quiere = rec.objetivo === 'correcta' ? 'que valga' : 'que NO valga';
-    let cuerpo = '';
-    if (rec.estado === 'revisando') cuerpo = '<span class="stp-nota">🤖 La IA lo está revisando otra vez…</span>';
-    else if (rec.estado === 'votacion') {
-      const yoVoto = rec.votos[s.yo];
-      cuerpo = p === s.yo ? `<span class="stp-nota">Votan los demás (${rec.si} sí · ${rec.no} no de ${rec.votantes})</span>`
-        : `<span class="stp-nota">¿${rec.objetivo === 'correcta' ? 'Vale' : 'Debe valer'}? ${rec.si} sí · ${rec.no} no de ${rec.votantes}</span>
-           <button class="stp-mini verde ${yoVoto === true ? 'on' : ''}" data-votar="${esc(x.id)}" data-v="1" type="button">✅ ${rec.objetivo === 'correcta' ? 'Vale' : 'Sí, quitársela'}</button>
-           <button class="stp-mini rojo ${yoVoto === false ? 'on' : ''}" data-votar="${esc(x.id)}" data-v="0" type="button">❌ ${rec.objetivo === 'correcta' ? 'No vale' : 'No, que se quede'}</button>`;
-    } else cuerpo = '<span class="stp-nota">👑 Decide el anfitrión</span>';
-    if (s.esHost && R_res().resolucion?.anfitrion) cuerpo += ` <button class="stp-mini" data-resolver="${esc(x.id)}" data-v="1" type="button">👑 Vale</button><button class="stp-mini" data-resolver="${esc(x.id)}" data-v="0" type="button">👑 No vale</button>`;
-    return `<div class="stp-pend-item">
-      ${avatar(j, 30)}<div><b>${esc(x.texto)}</b> <small>· ${catInfo(c).emoji} ${esc(catInfo(c).nombre)} · R${r.n} (${esc(r.letra)}) · ${esc(j.name)}</small>
-      <p class="stp-nota">${rec.auto ? '🟡 El árbitro no ha podido verificarla.' : `${esc(rec.por || '')} pide ${quiere}${rec.motivo ? `: «${esc(rec.motivo)}»` : ''}`}${rec.ia?.explicacion ? ` · IA: ${esc(rec.ia.explicacion)}` : ''}</p>
-      <div class="stp-fila">${cuerpo}</div></div></div>`;
-  }
-  const R_res = () => S.resultados || {};
-  // Tabla de una ronda: en ordenador columnas por jugador; en móvil, tarjetas por categoría
-  function tablaRonda(R, r, clic) {
-    if (!r) return '<p class="stp-vacio">Sin rondas.</p>';
-    const jug = r.participantes.map((p) => R.jugadores.find((j) => j.id === p) || { id: p, name: p });
-    const celda = (c, p) => {
-      const x = r.celdas[c][p];
-      const rec = x.reclamacion && ['revisando', 'votacion', 'anfitrion'].includes(x.reclamacion.estado) ? ' ⚖️' : '';
-      return `<button type="button" class="stp-celda ${claseCelda(x)}" ${clic && x.id ? `data-celda="${esc(x.id)}"` : 'disabled'} title="${esc(x.explicacion)}">
-        <span>${x.texto ? esc(x.texto) : '—'}${rec}</span><b>${x.puntos}</b></button>`;
-    };
-    return `<p class="stp-nota">${r.porVoto ? '🗳️ Cerrada por votación' : `✋ STOP de ${esc(r.stopPor || '¿?')}`}</p>
-    <div class="stp-tabla-wrap"><table class="stp-tabla">
-      <thead><tr><th>Categoría</th>${jug.map((j) => `<th>${avatar(j, 28)}<span>${esc(j.name)}</span></th>`).join('')}</tr></thead>
-      <tbody>${r.cats.map((c) => `<tr><th>${catInfo(c).emoji} ${esc(catInfo(c).nombre)}</th>${jug.map((j) => `<td>${celda(c, j.id)}</td>`).join('')}</tr>`).join('')}
-</tbody>
-    </table></div>
-    <div class="stp-tarjetas">${r.cats.map((c) => `<div class="stp-tarjeta"><h4>${catInfo(c).emoji} ${esc(catInfo(c).nombre)}</h4>
-      ${jug.map((j) => `<div class="stp-tarjeta-fila">${avatar(j, 26)}<small>${esc(j.name)}</small>${celda(c, j.id)}</div>`).join('')}</div>`).join('')}</div>`;
-  }
-  function enlazarCeldas(R, soloLectura) {
-    app.querySelectorAll('[data-celda]').forEach((b) => b.addEventListener('click', () => abrirCelda(R, b.dataset.celda, soloLectura)));
-  }
-  function abrirCelda(R, id, soloLectura) {
-    const [rn, c, p] = id.split('|');
-    const r = R.rondas.find((x) => x.n === Number(rn));
-    const x = r.celdas[c][p];
-    const j = R.jugadores.find((y) => y.id === p) || { name: p };
-    const rec = x.reclamacion;
-    const recAbierta = rec && ['revisando', 'votacion', 'anfitrion'].includes(rec.estado);
-    const puede = !soloLectura && S.sala.fase === 'resultados' && x.estado !== 'vacia' && !x.letraFallo && !recAbierta && !(rec && !rec.auto && ['aceptada', 'rechazada'].includes(rec.estado));
-    const FUENTE = { reglas: 'Reglas del juego', cache: 'Árbitro IA (veredicto ya conocido)', ia: 'Árbitro IA', 'ia+wikipedia': 'Árbitro IA + Wikipedia' };
-    abrirModal(`<h3 id="modalTitulo" class="stp-h">${catInfo(c).emoji} ${esc(catInfo(c).nombre)} · <span class="stp-letra-mini">${esc(r.letra)}</span></h3>
-      <div class="stp-detalle ${claseCelda(x)}"><b>${x.texto ? esc(x.texto) : '— vacía —'}</b><span>${x.puntos} pts</span></div>
-      <p><b>${esc(j.name)}</b> · ${textoEstado(x)}</p>
-      ${x.explicacion ? `<p>🧑‍⚖️ <i>${esc(x.explicacion)}</i></p>` : ''}
-      ${x.correccion && x.correccion !== x.texto ? `<p>✏️ Bien escrita: <b>${esc(x.correccion)}</b></p>` : ''}
-      <p class="stp-nota">${x.fuente ? `Fuente: ${esc(FUENTE[x.fuente] || x.fuente)}` : ''}${x.confianza ? ` · confianza ${Math.round(x.confianza * 100)}%` : ''}${x.creativa ? ' · 🎨 creativa' : ''}${x.inventada ? ' · 🧪 parece inventada' : ''}</p>
-      ${x.cambios && x.cambios.length ? `<div class="stp-cambios"><b>Cambios:</b>${x.cambios.map((k) => `<p>${esc(k.de)} → <b>${esc(k.a)}</b> · ${esc(k.motivo || k.por)}</p>`).join('')}</div>` : ''}
-      ${rec ? `<p class="stp-nota">⚖️ Reclamación: <b>${esc(rec.estado)}</b>${rec.motivo ? ` · «${esc(rec.motivo)}»` : ''}</p>` : ''}
-      ${puede ? `<label class="stp-campo"><span>¿Por qué está mal corregida? (opcional)</span><input id="motivoRec" type="text" maxlength="200" autocomplete="off" placeholder="Ej.: Mapache es un animal 🦝"></label>
-        <button class="stp-gordo amarillo" id="btnReclamar" type="button">⚖️ Pedir revisión (${x.estado === 'correcta' ? 'que NO valga' : 'que valga'})</button>` : ''}`);
-    const b = $('btnReclamar');
-    if (b) b.addEventListener('click', async () => {
-      b.disabled = true;
-      const ok = await accion(() => postSala('reclamar', { id, motivo: $('motivoRec').value }), 'Reclamación enviada ⚖️');
-      if (ok) cerrarModal(); else b.disabled = false;
+    r = await fetch('https://api.openai.com/v1/chat/completions', {
+      method: 'POST', signal,
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${process.env.OPENAI_API_KEY}` },
+      body: JSON.stringify({ model: modelo || 'gpt-4.1-mini', temperature: 0, max_tokens: maxTokens, response_format: { type: 'json_object' }, messages: [{ role: 'system', content: system }, { role: 'user', content: user }] })
     });
+    d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(`IA (${r.status}): ${d?.error?.message || 'error'}`);
+    return d.choices?.[0]?.message?.content || '';
   }
-  function abrirModal(html) { $('modalCuerpo').innerHTML = html; $('modal').hidden = false; document.body.classList.add('stp-sin-scroll'); }
-  function cerrarModal() { $('modal').hidden = true; document.body.classList.remove('stp-sin-scroll'); }
-  $('modalCerrar').addEventListener('click', cerrarModal);
-  $('modal').addEventListener('click', (e) => { if (e.target === $('modal')) cerrarModal(); });
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') cerrarModal(); });
-
-  // ---------- PODIO ----------
-  function vistaFinal() {
-    const s = S.sala, F = s.final;
-    if (!F) return;
-    S.renderKey = 'final';
-    const L = F.clasificacion;
-    const top = [L.find((x) => x.puesto === 2) || L[1], L.find((x) => x.puesto === 1) || L[0], L.find((x) => x.puesto === 3) || L[2]];
-    const alturas = ['plata', 'oro', 'bronce'];
-    const misLogros = F.nuevosLogros?.[s.yo] || [];
-    app.innerHTML = cabecera(barraSala()) + `
-    <section class="stp-final">
-      <h2 class="stp-titulo-podio">🏆 PODIO 🏆</h2>
-      <div class="stp-podio">${top.map((x, i) => x ? `<div class="stp-podio-col ${alturas[i]}">
-        <div class="stp-podio-av">${avatar(x, i === 1 ? 96 : 72)}${i === 1 ? '<span class="stp-corona">👑</span>' : ''}</div>
-        <b>${esc(x.name)}</b><span>${num(x.puntos)} pts</span>
-        <div class="stp-podio-caja">${x.puesto}º</div></div>` : '<div class="stp-podio-col vacio"></div>').join('')}</div>
-      ${misLogros.length ? `<div class="stp-card stp-logros-nuevos"><h3>🔓 ¡Logros desbloqueados!</h3>${misLogros.map((l) => `<span class="stp-logro-chip">${l.emoji} ${esc(l.titulo)}</span>`).join('')}</div>` : ''}
-      <div class="stp-card"><h3 class="stp-h">Clasificación</h3>
-        <ol class="stp-clasif">${L.map((x) => `<li class="${x.id === s.yo ? 'yo' : ''}"><span class="stp-puesto">${x.puesto}º</span>${avatar(x, 34)}<b>${esc(x.name)}</b>
-          <small>✅ ${x.correctas} · 🦄 ${x.unicas} · ❌ ${x.incorrectas} · ⬜ ${x.vacias}</small><span class="stp-pts">${num(x.puntos)}</span></li>`).join('')}</ol>
-      </div>
-      ${F.premios.length ? `<div class="stp-card"><h3 class="stp-h">🎖️ Premios especiales</h3><div class="stp-premios">${F.premios.map((p) => `<div class="stp-premio"><span>${p.emoji}</span><b>${esc(p.titulo)}</b><small>${esc(p.desc)} (${p.valor})</small><em>${p.ganadores.map((g) => esc(g.name)).join(', ')}</em></div>`).join('')}</div></div>` : ''}
-      <div class="stp-acciones">
-        <button class="btn" id="btnVerResp" type="button">🔍 Ver todas las respuestas</button>
-        ${s.esHost || !s.jugadores.find((j) => j.id === s.host)?.online ? '<button class="stp-gordo rosa" id="btnRevancha" type="button">🔁 ¡Revancha!</button>' : '<p class="stp-nota">Si el anfitrión 👑 pide revancha, os quedáis en la misma sala.</p>'}
-        <button class="btn ghost" id="btnSalirFinal" type="button">🏠 Volver al menú</button>
-      </div>
-    </section>`;
-    enlazarIr();
-    if (!S.confetiHecho[s.code + s.final.clasificacion.map((x) => x.puntos).join()]) { S.confetiHecho[s.code + s.final.clasificacion.map((x) => x.puntos).join()] = true; confeti(); }
-    $('btnVerResp').addEventListener('click', () => { S.vista = 'verRespuestas'; S.resultados = null; S.resVersion = -1; render(); });
-    const rv = $('btnRevancha');
-    if (rv) rv.addEventListener('click', () => accion(() => postSala('revancha')));
-    $('btnSalirFinal').addEventListener('click', async () => { await accion(() => postSala('salir')); desconectar(); await cargarYo().catch(() => {}); irA('menu'); });
-  }
-  function confeti() {
-    const cv = $('confeti'), ctx = cv.getContext('2d');
-    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    cv.width = innerWidth; cv.height = innerHeight; cv.style.display = 'block';
-    const cols = ['#ff2596', '#00a8e6', '#ffd400', '#20c060', '#ffffff'];
-    const ps = Array.from({ length: 160 }, () => ({ x: Math.random() * cv.width, y: -20 - Math.random() * cv.height, vx: (Math.random() - 0.5) * 3, vy: 2 + Math.random() * 4, r: Math.random() * 6, c: cols[Math.floor(Math.random() * cols.length)], a: Math.random() * 6 }));
-    const fin = performance.now() + 4500;
-    const frame = (t) => {
-      ctx.clearRect(0, 0, cv.width, cv.height);
-      for (const p of ps) {
-        p.x += p.vx; p.y += p.vy; p.a += 0.1;
-        ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.a); ctx.fillStyle = p.c; ctx.fillRect(-4, -2, 8 + p.r, 4); ctx.restore();
+  // Lee el JSON de la IA. Si llega cortado o con basura, rescata los veredictos completos
+  // (los que falten se vuelven a pedir solos).
+  function extraerJSON(texto) {
+    const t = String(texto || '').replace(/```json|```/g, '');
+    const a = t.indexOf('{'), b = t.lastIndexOf('}');
+    if (a !== -1 && b > a) { try { return JSON.parse(t.slice(a, b + 1)); } catch { /* se intenta rescatar */ } }
+    const inicio = t.indexOf('[', Math.max(0, t.indexOf('resultados')));
+    const items = [];
+    if (inicio !== -1) {
+      let prof = 0, enTexto = false, escape = false, desde = -1;
+      for (let i = inicio + 1; i < t.length; i++) {
+        const ch = t[i];
+        if (enTexto) { if (escape) escape = false; else if (ch === '\\') escape = true; else if (ch === '"') enTexto = false; continue; }
+        if (ch === '"') enTexto = true;
+        else if (ch === '{') { if (prof === 0) desde = i; prof++; }
+        else if (ch === '}') { prof--; if (prof === 0 && desde !== -1) { try { items.push(JSON.parse(t.slice(desde, i + 1))); } catch { /* este no */ } desde = -1; } }
+        else if (ch === ']' && prof === 0) break;
       }
-      if (t < fin) requestAnimationFrame(frame); else { ctx.clearRect(0, 0, cv.width, cv.height); cv.style.display = 'none'; }
-    };
-    requestAnimationFrame(frame);
-  }
-
-  // ---------- CLASIFICACIÓN GLOBAL ----------
-  async function vistaRanking() {
-    const periodo = S.vistaArg || 'semana';
-    app.innerHTML = cabecera() + `<section><h2 class="section-title">Clasificación <span>global</span></h2>
-      <div class="stp-tabs">${[['semana', 'Semana'], ['mes', 'Mes'], ['anio', 'Año'], ['total', 'Histórica']].map(([k, t]) => `<button class="tab ${k === periodo ? 'active' : ''}" data-p="${k}" type="button">${t}</button>`).join('')}</div>
-      <div class="stp-card" id="rk"><p class="stp-cargando">Cargando…</p></div>
-      <button class="btn ghost" data-ir="menu" type="button">← Volver</button></section>`;
-    enlazarIr();
-    app.querySelectorAll('[data-p]').forEach((b) => b.addEventListener('click', () => irA('ranking', b.dataset.p)));
-    try {
-      const d = await api(`/api/stop/ranking?periodo=${periodo}`);
-      if (S.vista !== 'ranking') return;
-      $('rk').innerHTML = d.ranking.length ? `<ol class="stp-clasif">${d.ranking.map((x, i) => `<li class="${x.id === S.yo?.id ? 'yo' : ''}">
-        <span class="stp-puesto">${i + 1}º</span>${avatar(x, 34)}<button class="stp-link-btn" data-perfil="${esc(x.id)}" type="button">${esc(x.name)}</button>
-        <small>🏆 ${x.ganadas} · 🥉 ${x.podios} · 🎮 ${x.partidas} · récord ${num(x.record)}</small><span class="stp-pts">${num(x.puntos)}</span></li>`).join('')}</ol>` : '<p class="stp-vacio">Todavía no hay partidas en este periodo.</p>';
-      $('rk').querySelectorAll('[data-perfil]').forEach((b) => b.addEventListener('click', () => irA('stats', b.dataset.perfil)));
-    } catch (e) { $('rk').innerHTML = `<p class="stp-vacio">${esc(e.message)}</p>`; }
-  }
-
-  // ---------- HISTORIAL ----------
-  async function vistaHistorial() {
-    app.innerHTML = cabecera() + `<section><h2 class="section-title">Historial <span>de partidas</span></h2>
-      <div id="hist"><p class="stp-cargando">Cargando…</p></div><button class="btn ghost" data-ir="menu" type="button">← Volver</button></section>`;
-    enlazarIr();
-    try {
-      const d = await api('/api/stop/historial');
-      if (S.vista !== 'historial') return;
-      $('hist').innerHTML = d.partidas.length ? d.partidas.map((h) => `<button class="stp-card stp-hist" data-partida="${esc(h.id)}" type="button">
-        <small>${fecha(h.ts)} · ${h.rondas} rondas · ${h.clasificacion.length} jugadores</small>
-        <b>🏆 ${h.clasificacion.filter((x) => x.puesto === 1).map((x) => esc(x.name)).join(' y ')} <span>${num(h.clasificacion[0]?.puntos)} pts</span></b>
-        <span class="stp-hist-jug">${h.clasificacion.slice(0, 8).map((x) => `${x.puesto}º ${esc(x.name)}`).join(' · ')}</span></button>`).join('') : '<p class="stp-vacio">Aún no se ha terminado ninguna partida.</p>';
-      $('hist').querySelectorAll('[data-partida]').forEach((b) => b.addEventListener('click', () => irA('partida', b.dataset.partida)));
-    } catch (e) { $('hist').innerHTML = `<p class="stp-vacio">${esc(e.message)}</p>`; }
-  }
-  async function vistaPartidaHistorial(id) {
-    if (S.histPartida?.id !== id) {
-      app.innerHTML = cabecera() + '<p class="stp-cargando">Cargando partida…</p>';
-      enlazarIr();
-      try { S.histPartida = (await api(`/api/stop/historial/${encodeURIComponent(id)}`)).partida; S.histTab = 0; }
-      catch (e) { toast(e.message, 'err'); return irA('historial'); }
-      if (S.vista !== 'partida') return;
     }
-    const h = S.histPartida, D = h.detalle;
-    app.innerHTML = cabecera() + `<section class="stp-res">
-      <h2 class="section-title">Partida del <span>${fecha(h.ts)}</span></h2>
-      <div class="stp-card"><ol class="stp-clasif">${h.clasificacion.map((x) => `<li><span class="stp-puesto">${x.puesto}º</span><b>${esc(x.name)}</b><small>✅ ${x.correctas} · 🦄 ${x.unicas}</small><span class="stp-pts">${num(x.puntos)}</span></li>`).join('')}</ol>
-      ${h.premios?.length ? `<p class="stp-nota">${h.premios.map((p) => `${p.emoji} ${esc(p.titulo)}: ${esc(p.ganadores.join(', '))}`).join(' · ')}</p>` : ''}</div>
-      ${leyenda()}
-      <div class="stp-tabs">${D.rondas.map((r, i) => `<button type="button" class="tab ${i === S.histTab ? 'active' : ''}" data-tab="${i}">R${r.n} · <b>${esc(r.letra)}</b></button>`).join('')}</div>
-      ${tablaRonda(D, D.rondas[S.histTab], false)}
-      <button class="btn ghost" data-ir="historial" type="button">← Volver al historial</button></section>`;
-    enlazarIr();
-    app.querySelectorAll('[data-tab]').forEach((b) => b.addEventListener('click', () => { S.histTab = Number(b.dataset.tab); render(); }));
+    if (!items.length) throw new Error('La IA ha devuelto una respuesta que no se puede leer. Dale a reintentar.');
+    return { resultados: items };
   }
-
-  // ---------- ESTADÍSTICAS Y LOGROS ----------
-  async function cargarPerfil(id) {
-    return api(`/api/stop/perfil?${id ? 'id=' + encodeURIComponent(id) : 'token=' + TOKEN}`);
-  }
-  async function selectorJugador(vista, actual) {
-    try {
-      const d = await api('/api/stop/jugadores');
-      const box = $('selJug');
-      if (!box || S.vista !== vista) return;
-      const ids = new Set(d.jugadores.map((j) => j.id));
-      if (S.yo && !ids.has(S.yo.id)) d.jugadores.unshift({ id: S.yo.id, name: S.yo.name });
-      box.innerHTML = `<select class="stp-input" id="selPerfil">${d.jugadores.map((j) => `<option value="${esc(j.id)}" ${j.id === actual ? 'selected' : ''}>${esc(j.name)}</option>`).join('')}</select>`;
-      $('selPerfil').addEventListener('change', (e) => irA(vista, e.target.value));
-    } catch { /* sin selector */ }
-  }
-  async function vistaStats(id) {
-    id = id || S.yo.id;
-    app.innerHTML = cabecera() + `<section><h2 class="section-title">Estadísticas <span>STOP</span></h2>
-      <div id="selJug"></div><div id="st"><p class="stp-cargando">Cargando…</p></div>
-      <button class="btn ghost" data-ir="menu" type="button">← Volver</button></section>`;
-    enlazarIr();
-    selectorJugador('stats', id);
-    try {
-      const p = await cargarPerfil(id);
-      if (S.vista !== 'stats') return;
-      const s = p.stats;
-      if (!s) { $('st').innerHTML = `<div class="stp-card stp-centro">${avatar(p, 80)}<h3>${esc(p.name)}</h3><p class="stp-vacio">Todavía no ha jugado ninguna partida.</p></div>`; return; }
-      const cat = (x) => x ? `${catInfo(x.cat).emoji} ${esc(catInfo(x.cat).nombre)} (${x.ok}/${x.total})` : '—';
-      const filas = [
-        ['🎮 Partidas jugadas', s.partidas], ['🏆 Partidas ganadas', s.ganadas], ['🥉 Podios', s.podios], ['📈 % victorias', s.porcentajeVictorias + '%'],
-        ['⭐ Puntos totales', num(s.puntos)], ['🚀 Récord en una partida', num(s.record)], ['✅ Correctas', s.correctas], ['❌ Incorrectas', s.incorrectas],
-        ['🦄 Únicas', s.unicas], ['👯 Repetidas', s.repetidas], ['🧪 Inventadas', s.inventadas], ['⬜ Vacías', s.vacias], ['✋ STOPs pulsados', s.stops],
-        ['🔥 Racha de victorias', `${s.rachaActual} (mejor: ${s.mejorRacha})`], ['💪 Categoría top', cat(s.mejorCategoria)], ['😅 Categoría floja', cat(s.peorCategoria)]
-      ];
-      $('st').innerHTML = `<div class="stp-card"><div class="stp-perfil-top">${avatar(p, 80)}<h3>${esc(p.name)}</h3></div>
-        <div class="stp-stats">${filas.map(([k, v]) => `<div><small>${k}</small><b>${v}</b></div>`).join('')}</div></div>
-        <button class="btn" type="button" data-ir="logros" data-arg="${esc(id)}">🏅 Ver sus logros</button>`;
-      enlazarIr($('st'));
-    } catch (e) { $('st').innerHTML = `<p class="stp-vacio">${esc(e.message)}</p>`; }
-  }
-  async function vistaLogros(id) {
-    id = id || S.yo.id;
-    app.innerHTML = cabecera() + `<section><h2 class="section-title">Logros <span>STOP</span></h2>
-      <div id="selJug"></div><div id="lg"><p class="stp-cargando">Cargando…</p></div>
-      <button class="btn ghost" data-ir="menu" type="button">← Volver</button></section>`;
-    enlazarIr();
-    selectorJugador('logros', id);
-    try {
-      const p = await cargarPerfil(id);
-      if (S.vista !== 'logros') return;
-      const n = p.logros.filter((l) => l.ts).length;
-      $('lg').innerHTML = `<p class="hint"><b>${esc(p.name)}</b> lleva ${n} de ${p.logros.length}.</p><div class="stp-logros">${p.logros.map((l) => `<div class="stp-logro ${l.ts ? 'on' : ''}">
-        <span>${l.ts ? l.emoji : '🔒'}</span><b>${esc(l.titulo)}</b><small>${esc(l.desc)}</small>${l.ts ? `<em>${fecha(l.ts)}</em>` : ''}</div>`).join('')}</div>`;
-    } catch (e) { $('lg').innerHTML = `<p class="stp-vacio">${esc(e.message)}</p>`; }
-  }
-
-  // ---------- REGLAS ----------
-  function vistaReglas() {
-    const P = S.info.config.puntos;
-    app.innerHTML = cabecera() + `<section class="stp-card stp-reglas">
-      <h2 class="stp-h">📖 Reglas del STOP Traketero</h2>
-      <ol>
-        <li>El anfitrión crea la sala, elige rondas, categorías y letras, y comparte el código, el enlace o el QR.</li>
-        <li>En cada ronda la ruleta saca una letra (la misma para todos, sin repetir mientras queden).</li>
-        <li>Escribe una palabra que empiece por esa letra en cada categoría. <b>No hay tiempo</b>: tarda lo que quieras.</li>
-        <li>Cuando alguien lo tiene todo relleno, pulsa <b>✋ STOP</b> y la ronda se cierra para todos. Si estáis atascados, votad cerrarla.</li>
-        <li>Durante la partida nadie ve las respuestas de los demás ni los puntos. 🤫</li>
-        <li>Al acabar la última ronda, el <b>árbitro IA</b> corrige todo de golpe: si existe, si empieza por la letra, si es de la categoría, faltas leves, inventadas y repetidas (Messi = Messi, Lionel).</li>
-        <li>¿No estás de acuerdo? Reclama: la IA lo revisa otra vez (con Wikipedia) y si no, votáis.</li>
-      </ol>
-      <h3>Puntos (por defecto)</h3>
-      <ul class="stp-reglas-pts">
-        <li><span class="stp-chip-color oro">${P.unico}</span> eres el único con una respuesta válida en esa categoría</li>
-        <li><span class="stp-chip-color verde">${P.nuevo}</span> válida y nadie más ha puesto lo mismo</li>
-        <li><span class="stp-chip-color azul">${P.repetida}</span> válida pero repetida</li>
-        <li><span class="stp-chip-color rojo">0</span> incorrecta, inventada, con otra letra o fuera de categoría · <span class="stp-chip-color gris">0</span> vacía</li>
-      </ul>
-      <p class="stp-nota">Pulsar STOP primero no da puntos: solo cuenta la calidad de las respuestas. Empate: gana quien tenga más respuestas válidas únicas; si sigue, se comparte puesto.</p>
-      <button class="btn ghost" data-ir="menu" type="button">← Volver</button></section>`;
-    enlazarIr();
-  }
-
-  // ---------- Teclado móvil: el botón STOP se queda encima del teclado ----------
-  if (window.visualViewport) {
-    const ajustar = () => {
-      const vv = window.visualViewport;
-      const tapado = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
-      document.documentElement.style.setProperty('--teclado', tapado + 'px');
-    };
-    visualViewport.addEventListener('resize', ajustar);
-    visualViewport.addEventListener('scroll', ajustar);
-  }
-
-  // ---------- Arranque ----------
-  async function arrancar() {
-    const code = new URL(location.href).searchParams.get('sala');
-    if (!S.yo) return render();
-    if (code) {
-      const r = await accion(() => post('/api/stop/unirse', { code: code.toUpperCase() }));
-      if (r) return conectar(r.code);
-      desconectar();
-    } else if (S.salaActiva) {
-      const r = await accion(() => post('/api/stop/unirse', { code: S.salaActiva }));
-      if (r) return conectar(r.code);
+  async function conReintentos(fn, intentos = 3) {
+    let ultimo;
+    for (let i = 0; i < intentos; i++) {
+      try { return await fn(); } catch (e) { ultimo = e; await new Promise((r) => setTimeout(r, 1500 * (i + 1) ** 2)); }
     }
-    render();
+    throw ultimo;
   }
-  (async () => {
+
+  const SISTEMA_ARBITRO = `Eres el árbitro imparcial del juego STOP (también llamado Basta o Tutti Frutti) de una peña de amigos españoles.
+Recibes respuestas de jugadores. Cada una tiene: id, categoria, letra y respuesta. Debes decidir si es válida con los MISMOS criterios para todos.
+
+Comprueba:
+- Que la palabra/nombre exista de verdad (no inventada). No te limites a un diccionario: valen nombres propios, marcas, personas famosas, títulos, clubes, expresiones.
+- Que empiece por la letra indicada (ignora mayúsculas y tildes; la Ñ es distinta de la N). En frases (excusas, isla desierta) cuenta la primera palabra.
+- Que pertenezca a la categoría.
+- Acepta errores ortográficos leves si la intención es evidente (Murcielago→Murciélago, Mancester City→Manchester City, Mekico→México), pero NO si el error sirve para forzar la letra inicial o cambia el significado.
+- Acepta singular/plural, abreviaturas y nombres populares reconocidos (Man United, Barça, Atleti...).
+- No rechaces algo solo por ser poco conocido: si existe y lo puedes reconocer, vale. Si de verdad no puedes verificarlo, marca "dudosa" (NO inventes información).
+- Respuestas creativas o graciosas valen si encajan razonablemente en la categoría.
+
+Campo "entidad": identificador canónico corto en minúsculas de LO QUE NOMBRA la respuesta (p. ej. "lionel messi", "manchester united", "mono", "me he quedado dormido"). Dos respuestas que se refieren a lo mismo (Messi / Messi, Lionel / Leo Messi; Manchester United / Man United; Mono / Monos) DEBEN llevar exactamente la misma entidad. Cosas distintas, aunque se parezcan, llevan entidades distintas. Si se te dan "entidades ya usadas" para una categoría y ronda, reutiliza esa misma cadena cuando sea lo mismo.
+
+Devuelve SOLO un JSON con esta forma, un elemento por cada id recibido:
+{"resultados":[{"id":"...","normalizada":"respuesta bien escrita","correccion":"corrección ortográfica sugerida o cadena vacía","existe":true,"letraOk":true,"categoriaOk":true,"estado":"correcta|incorrecta|dudosa","inventada":false,"creativa":false,"entidad":"...","confianza":0.0,"explicacion":"máx. 15 palabras, en español"}]}
+"inventada" = true solo si parece una palabra que no existe. "creativa" = true si es especialmente ingeniosa o graciosa y válida. "confianza" entre 0 y 1.`;
+
+  function criteriosDeLote(items) {
+    const cats = [...new Set(items.map((i) => i.categoria))];
+    return cats.map((c) => `- ${CAT[c].nombre}: ${CRITERIO_CAT[c]}`).join('\n');
+  }
+
+  // Valida y limpia un veredicto de la IA
+  function veredicto(raw) {
+    const estado = ['correcta', 'incorrecta', 'dudosa'].includes(raw?.estado) ? raw.estado : 'dudosa';
+    let conf = Number(raw?.confianza);
+    if (!Number.isFinite(conf)) conf = 0.5;
+    return {
+      estado,
+      normalizada: limpio(raw?.normalizada, 120),
+      correccion: limpio(raw?.correccion, 120),
+      existe: raw?.existe !== false,
+      letraOk: raw?.letraOk !== false,
+      categoriaOk: raw?.categoriaOk !== false,
+      inventada: raw?.inventada === true,
+      creativa: raw?.creativa === true,
+      entidad: slug(raw?.entidad || '').slice(0, 80),
+      confianza: Math.max(0, Math.min(1, conf)),
+      explicacion: limpio(raw?.explicacion, 160)
+    };
+  }
+
+  // ---------- Wikipedia (fuente fiable para dudosas y reclamaciones) ----------
+  async function wiki(q) {
     try {
-      const [info] = await Promise.all([api('/api/stop/info'), cargarYo()]);
-      S.info = info;
-      await arrancar();
+      const u = `https://es.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(q)}&srlimit=3&format=json&utf8=1`;
+      const r = await fetch(u, { headers: { 'user-agent': 'TraketerosSTOP/1.0 (juego de la peña)' }, signal: AbortSignal.timeout(8000) });
+      if (!r.ok) return '';
+      const d = await r.json();
+      return (d?.query?.search || []).map((x) => `${x.title}: ${String(x.snippet || '').replace(/<[^>]+>/g, '').replace(/&quot;/g, '"').slice(0, 160)}`).join(' | ');
+    } catch { return ''; }
+  }
+
+  // ---------- Salas ----------
+  const conexiones = new Map(); // code -> Map(pid -> Set(res))
+  const offlineTimers = new Map();
+
+  function nuevoCodigo() {
+    for (let i = 0; i < 100; i++) {
+      let c = '';
+      for (let j = 0; j < 6; j++) c += CODE_CHARS[crypto.randomInt(CODE_CHARS.length)];
+      if (!st.salas[c]) return c;
+    }
+    throw new Error('No se pudo crear el código');
+  }
+  const salaDe = (code) => st.salas[String(code || '').trim().toUpperCase()] || null;
+  const jugadorDe = (sala, pid) => sala.jugadores.find((j) => j.id === pid) || null;
+  const activos = (sala) => sala.jugadores.filter((j) => !j.fuera);
+  const online = (sala, pid) => (conexiones.get(sala.code)?.get(pid)?.size || 0) > 0;
+  const nombre = (pid) => (tkt.nombreDe(pid) || pid);
+  const foto = (pid) => { try { return getFoto(pid) || null; } catch { return null; } };
+  const evId = (r, cat, pid) => `${r}|${cat}|${pid}`;
+
+  function quien(req) {
+    const token = req.body?.token ?? req.query?.token;
+    const id = tkt.duenoDe(token);
+    return id ? { id, name: nombre(id) } : null;
+  }
+
+  function sanearConfig(c, base) {
+    const out = JSON.parse(JSON.stringify(base));
+    if (!c || typeof c !== 'object') return out;
+    if (c.rondas !== undefined) out.rondas = Math.max(1, Math.min(MAX_RONDAS, Math.floor(Number(c.rondas)) || base.rondas));
+    if (Array.isArray(c.categorias)) {
+      const cats = ordenCanonico(c.categorias.filter((x) => CAT[x]));
+      if (cats.length) out.categorias = cats;
+    }
+    if (c.porRonda !== undefined) out.porRonda = Math.floor(Number(c.porRonda)) || out.porRonda;
+    out.porRonda = Math.max(1, Math.min(out.categorias.length, out.porRonda));
+    if (['fijas', 'aleatorias'].includes(c.modoCategorias)) out.modoCategorias = c.modoCategorias;
+    if (Array.isArray(c.letras)) {
+      const l = ABC.filter((x) => c.letras.includes(x));
+      if (l.length) out.letras = l;
+    }
+    if (c.puntos && typeof c.puntos === 'object') {
+      for (const k of ['unico', 'nuevo', 'repetida']) {
+        if (c.puntos[k] !== undefined) out.puntos[k] = Math.max(0, Math.min(1000, Math.floor(Number(c.puntos[k])) || 0));
+      }
+    }
+    if (c.stopConVacias !== undefined) out.stopConVacias = !!c.stopConVacias;
+    if (c.resolucion && typeof c.resolucion === 'object') {
+      for (const k of ['ia', 'votacion', 'anfitrion']) if (c.resolucion[k] !== undefined) out.resolucion[k] = !!c.resolucion[k];
+      if (!out.resolucion.ia && !out.resolucion.votacion && !out.resolucion.anfitrion) out.resolucion.votacion = true;
+    }
+    return out;
+  }
+
+  function salaNueva(hostId) {
+    const code = nuevoCodigo();
+    const sala = {
+      code, partidaId: crypto.randomUUID(), creada: Date.now(), actualizada: Date.now(), host: hostId,
+      fase: 'sala', jugadores: [], expulsados: [], config: DEFAULT_CONFIG(),
+      letrasUsadas: [], categoriasFijas: null, rondas: [],
+      correccion: null, evals: {}, resultadosVersion: 0, final: null
+    };
+    st.salas[code] = sala;
+    return sala;
+  }
+
+  function quitarDeOtrasSalas(pid, menos) {
+    for (const s of Object.values(st.salas)) {
+      if (s.code === menos) continue;
+      const j = jugadorDe(s, pid);
+      if (!j || j.fuera) continue;
+      salirDe(s, pid);
+    }
+  }
+
+  function salirDe(sala, pid) {
+    const j = jugadorDe(sala, pid);
+    if (!j) return;
+    if (sala.fase === 'sala') sala.jugadores = sala.jugadores.filter((x) => x.id !== pid);
+    else j.fuera = true; // sus respuestas se conservan
+    if (sala.host === pid) transferirHost(sala);
+    if (sala.fase === 'jugando') comprobarVotoCierre(sala);
+    tocar(sala);
+  }
+
+  function transferirHost(sala) {
+    const cand = activos(sala).filter((j) => j.id !== sala.host);
+    const enLinea = cand.find((j) => online(sala, j.id));
+    const nuevo = enLinea || cand[0];
+    if (nuevo) { sala.host = nuevo.id; nuevo.listo = true; }
+  }
+
+  function tocar(sala, inmediato = false) {
+    sala.actualizada = Date.now();
+    guardar(inmediato);
+    emitir(sala);
+  }
+
+  // ---------- Vista personalizada (cada jugador solo ve lo suyo) ----------
+  function vista(sala, pid) {
+    const ronda = sala.rondas[sala.rondas.length - 1] || null;
+    const v = {
+      code: sala.code, fase: sala.fase, host: sala.host, yo: pid, esHost: sala.host === pid,
+      config: sala.config, minJugadores: MIN_JUGADORES, maxJugadores: MAX_JUGADORES,
+      jugadores: sala.jugadores.map((j) => ({ id: j.id, name: j.name, foto: foto(j.id), listo: !!j.listo, fuera: !!j.fuera, online: online(sala, j.id) })),
+      rondasJugadas: sala.rondas.filter((r) => r.fin).length,
+      totalRondas: sala.config.rondas,
+      ia: !!proveedorIA(),
+      resultadosVersion: sala.resultadosVersion,
+      pendientes: pendientes(sala).length
+    };
+    if (ronda && (sala.fase === 'jugando' || sala.fase === 'pausa')) {
+      const progreso = {};
+      for (const p of ronda.participantes) {
+        const resp = ronda.respuestas[p] || {};
+        progreso[p] = ronda.cats.filter((c) => String(resp[c] || '').trim()).length;
+      }
+      v.ronda = {
+        n: ronda.n, letra: ronda.letra, cats: ronda.cats, inicio: ronda.inicio, fin: ronda.fin || null,
+        participo: ronda.participantes.includes(pid),
+        mias: ronda.respuestas[pid] || {}, progreso,
+        stopPor: ronda.stopPor ? { id: ronda.stopPor, name: nombre(ronda.stopPor) } : null,
+        porVoto: !!ronda.porVoto,
+        votosCerrar: ronda.votosCerrar.length, yoVoto: ronda.votosCerrar.includes(pid),
+        votosNecesarios: Math.floor(activos(sala).length / 2) + 1
+      };
+    }
+    if (sala.correccion) {
+      const c = sala.correccion;
+      v.correccion = { estado: c.estado, total: c.total, hechas: c.hechas, pendientes: Math.max(0, c.total - c.hechas), grupos: c.grupos, gruposHechos: c.gruposHechos, rondasHechas: c.rondasHechas, totalRondas: sala.rondas.length, categoriasHechas: c.categoriasHechas, totalCategorias: c.totalCategorias, error: c.error, paso: c.paso, llamadasIA: c.llamadasIA, deCache: c.deCache };
+    }
+    if (sala.fase === 'final' && sala.final) v.final = sala.final;
+    return v;
+  }
+
+  function emitir(sala) {
+    const mapa = conexiones.get(sala.code);
+    if (!mapa) return;
+    for (const [pid, set] of mapa) {
+      const msg = `data: ${JSON.stringify(vista(sala, pid))}\n\n`;
+      for (const res of set) { try { res.write(msg); } catch { /* desconectado */ } }
+    }
+  }
+  // Durante la corrección se emite como mucho cada 400 ms
+  const emitTimers = new Map();
+  function emitirPronto(sala) {
+    if (emitTimers.has(sala.code)) return;
+    emitTimers.set(sala.code, setTimeout(() => { emitTimers.delete(sala.code); emitir(sala); }, 400));
+  }
+
+  // ---------- Rondas ----------
+  function elegirLetra(sala) {
+    let pool = sala.config.letras.filter((l) => !sala.letrasUsadas.includes(l));
+    if (!pool.length) {
+      // ya han salido todas: se vuelve a empezar (sin repetir la última)
+      const ultima = sala.letrasUsadas[sala.letrasUsadas.length - 1];
+      sala.letrasUsadas = [];
+      pool = sala.config.letras.filter((l) => l !== ultima);
+      if (!pool.length) pool = sala.config.letras.slice();
+    }
+    const l = pool[crypto.randomInt(pool.length)];
+    sala.letrasUsadas.push(l);
+    return l;
+  }
+  function elegirCategorias(sala) {
+    const cfg = sala.config;
+    if (cfg.modoCategorias === 'fijas') {
+      if (!sala.categoriasFijas) sala.categoriasFijas = ordenCanonico(barajar(cfg.categorias).slice(0, cfg.porRonda));
+      return sala.categoriasFijas.slice();
+    }
+    const anterior = sala.rondas[sala.rondas.length - 1]?.cats || [];
+    let mejor = null;
+    for (let i = 0; i < 6; i++) {
+      const c = ordenCanonico(barajar(cfg.categorias).slice(0, cfg.porRonda));
+      if (!mejor || c.join() !== anterior.join()) { mejor = c; if (c.join() !== anterior.join()) break; }
+    }
+    return mejor;
+  }
+  function nuevaRonda(sala) {
+    const r = {
+      n: sala.rondas.length + 1, letra: elegirLetra(sala), cats: elegirCategorias(sala),
+      inicio: Date.now(), fin: null, stopPor: null, porVoto: false,
+      participantes: activos(sala).map((j) => j.id), respuestas: {}, votosCerrar: []
+    };
+    sala.rondas.push(r);
+    sala.fase = 'jugando';
+  }
+  function cerrarRonda(sala, stopPor, porVoto) {
+    const r = sala.rondas[sala.rondas.length - 1];
+    if (!r || r.fin) return;
+    r.fin = Date.now();
+    r.stopPor = stopPor || null;
+    r.porVoto = !!porVoto;
+    if (sala.rondas.length >= sala.config.rondas) {
+      sala.fase = 'corrigiendo';
+      prepararCorreccion(sala);
+      tocar(sala, true);
+      setTimeout(() => corregir(sala), 800);
+    } else {
+      sala.fase = 'pausa';
+      tocar(sala, true);
+    }
+  }
+  function comprobarVotoCierre(sala) {
+    const r = sala.rondas[sala.rondas.length - 1];
+    if (!r || r.fin) return;
+    const act = new Set(activos(sala).map((j) => j.id));
+    r.votosCerrar = r.votosCerrar.filter((p) => act.has(p));
+    if (act.size && r.votosCerrar.length >= Math.floor(act.size / 2) + 1) cerrarRonda(sala, null, true);
+  }
+  function guardarRespuestas(sala, r, pid, respuestas) {
+    if (!respuestas || typeof respuestas !== 'object') return;
+    const mias = r.respuestas[pid] || (r.respuestas[pid] = {});
+    for (const c of r.cats) if (respuestas[c] !== undefined) mias[c] = limpio(respuestas[c], maxLen(c));
+  }
+
+  // ---------- Corrección ----------
+  function prepararCorreccion(sala) {
+    const grupos = new Set();
+    let total = 0;
+    for (const r of sala.rondas) for (const c of r.cats) { grupos.add(`${r.n}|${c}`); total += r.participantes.length; }
+    sala.correccion = {
+      estado: 'pendiente', total, hechas: 0, grupos: grupos.size, gruposHechos: 0,
+      rondasHechas: 0, categoriasHechas: 0, totalCategorias: new Set(sala.rondas.flatMap((r) => r.cats)).size,
+      error: null, paso: 'Preparando', llamadasIA: 0, deCache: 0, intento: 0
+    };
+  }
+  const claveCache = (cat, texto) => `${CRITERIOS_VERSION}|${cat}|${slug(texto)}`;
+
+  function aplicarEval(sala, id, datos) {
+    const [rn, cat, pid] = id.split('|');
+    const anterior = sala.evals[id];
+    sala.evals[id] = {
+      id, ronda: Number(rn), cat, pid, puntos: 0,
+      ...datos,
+      reclamacion: anterior?.reclamacion || null,
+      cambios: anterior?.cambios || []
+    };
+  }
+  function actualizarProgreso(sala) {
+    const c = sala.correccion;
+    let hechas = 0;
+    const gruposOk = new Set(), rondasOk = new Set(), catsPend = new Set(), catsTodas = new Set();
+    for (const r of sala.rondas) {
+      let rondaOk = true;
+      for (const cat of r.cats) {
+        catsTodas.add(cat);
+        let ok = true;
+        for (const p of r.participantes) { if (sala.evals[evId(r.n, cat, p)]) hechas++; else ok = false; }
+        if (ok) gruposOk.add(`${r.n}|${cat}`); else { rondaOk = false; catsPend.add(cat); }
+      }
+      if (rondaOk) rondasOk.add(r.n);
+    }
+    c.hechas = hechas; c.gruposHechos = gruposOk.size; c.rondasHechas = rondasOk.size;
+    c.categoriasHechas = [...catsTodas].filter((x) => !catsPend.has(x)).length;
+  }
+
+  const corrigiendo = new Set();
+  async function corregir(sala) {
+    if (corrigiendo.has(sala.code) || sala.fase !== 'corrigiendo') return;
+    corrigiendo.add(sala.code);
+    const c = sala.correccion || (prepararCorreccion(sala), sala.correccion);
+    c.estado = 'en_curso'; c.error = null; c.intento += 1; c.paso = 'Reglas básicas y caché';
+    emitir(sala);
+    try {
+      // 1) Sin IA: vacías, letra inicial y caché
+      const pend = [];
+      for (const r of sala.rondas) for (const cat of r.cats) for (const p of r.participantes) {
+        const id = evId(r.n, cat, p);
+        if (sala.evals[id]) continue;
+        const texto = String(r.respuestas[p]?.[cat] || '').trim();
+        if (!texto) { aplicarEval(sala, id, { texto: '', estado: 'vacia', fuente: 'reglas', explicacion: 'Sin respuesta.' }); continue; }
+        if (letraInicial(texto) !== r.letra) {
+          aplicarEval(sala, id, { texto, estado: 'incorrecta', fuente: 'reglas', letraOk: false, explicacion: `No empieza por la ${r.letra}.`, entidad: slug(texto) });
+          continue;
+        }
+        const hit = st.cache[claveCache(cat, texto)];
+        if (hit) {
+          hit.usos = (hit.usos || 0) + 1;
+          aplicarEval(sala, id, { texto, estado: hit.estado, fuente: 'cache', entidad: hit.entidad, normalizada: hit.normalizada, correccion: hit.correccion, explicacion: hit.explicacion, inventada: !!hit.inventada, creativa: !!hit.creativa, confianza: hit.confianza });
+          c.deCache++;
+          continue;
+        }
+        pend.push({ id, ronda: r.n, categoria: cat, letra: r.letra, respuesta: texto });
+      }
+      actualizarProgreso(sala);
+      emitir(sala);
+
+      // 2) IA por lotes (sin partir una misma ronda+categoría)
+      if (pend.length) {
+        c.paso = 'El árbitro IA está revisando';
+        const porGrupo = new Map();
+        for (const it of pend) {
+          const k = `${it.ronda}|${it.categoria}`;
+          if (!porGrupo.has(k)) porGrupo.set(k, []);
+          porGrupo.get(k).push(it);
+        }
+        const lotes = [];
+        let actual = [];
+        for (const g of porGrupo.values()) {
+          if (actual.length && actual.length + g.length > LOTE_MAX) { lotes.push(actual); actual = []; }
+          actual.push(...g);
+        }
+        if (actual.length) lotes.push(actual);
+
+        let i = 0;
+        let fallo = null;
+        const worker = async () => {
+          while (i < lotes.length && !fallo) {
+            const lote = lotes[i++];
+            try { await corregirLote(sala, lote); }
+            catch (e) { fallo = e; }
+            actualizarProgreso(sala);
+            emitirPronto(sala);
+            guardar();
+          }
+        };
+        await Promise.all(Array.from({ length: Math.min(CONCURRENCIA_IA, lotes.length) }, worker));
+        if (fallo) throw fallo;
+      }
+
+      // 3) Segunda pasada para las dudosas, con Wikipedia como fuente
+      const dudosas = Object.values(sala.evals).filter((e) => e.estado === 'dudosa' && e.fuente === 'ia');
+      if (dudosas.length && dudosas.length <= 40) {
+        c.paso = 'Consultando fuentes para las dudosas';
+        emitir(sala);
+        try { await segundaPasada(sala, dudosas); } catch (e) { console.error('STOP: segunda pasada falló:', e.message || e); }
+      }
+
+      // 4) Lo que siga dudoso se vota entre todos
+      for (const e of Object.values(sala.evals)) {
+        if (e.estado === 'dudosa' && !e.reclamacion) {
+          e.reclamacion = { por: null, auto: true, motivo: 'El árbitro no ha podido verificarla.', ts: Date.now(), estado: sala.config.resolucion.votacion ? 'votacion' : 'anfitrion', votos: {} };
+        }
+      }
+      puntuar(sala);
+      actualizarProgreso(sala);
+      c.estado = 'ok'; c.paso = 'Terminado';
+      sala.fase = 'resultados';
+      sala.resultadosVersion++;
+      tocar(sala, true);
     } catch (e) {
-      app.innerHTML = `<p class="stp-vacio">No se ha podido cargar el STOP: ${esc(e.message)}</p>`;
+      console.error('STOP: corrección fallida:', e.message || e);
+      c.estado = 'error';
+      c.error = String(e.message || e).slice(0, 300);
+      actualizarProgreso(sala);
+      tocar(sala, true);
+    } finally {
+      corrigiendo.delete(sala.code);
     }
-  })();
-})();
+  }
+
+  function entidadesYaUsadas(sala, lote) {
+    const grupos = new Map();
+    for (const it of lote) grupos.set(`${it.ronda}|${it.categoria}`, true);
+    const out = [];
+    for (const k of grupos.keys()) {
+      const [rn, cat] = k.split('|');
+      const ents = new Set();
+      for (const e of Object.values(sala.evals)) {
+        if (e.ronda === Number(rn) && e.cat === cat && e.estado === 'correcta' && e.entidad) ents.add(e.entidad);
+      }
+      if (ents.size) out.push({ ronda: Number(rn), categoria: cat, entidades: [...ents] });
+    }
+    return out;
+  }
+
+  async function corregirLote(sala, lote, intentoExtra = true) {
+    const mapa = new Map();
+    const entrada = lote.map((it, k) => { const sid = 'r' + k; mapa.set(sid, it); return { id: sid, ronda: it.ronda, categoria: CAT[it.categoria].nombre, letra: it.letra, respuesta: it.respuesta }; });
+    const ya = entidadesYaUsadas(sala, lote).map((g) => ({ ronda: g.ronda, categoria: CAT[g.categoria].nombre, entidades: g.entidades }));
+    const user = `Criterios de las categorías de este lote:\n${criteriosDeLote(lote)}\n\n` +
+      (ya.length ? `Entidades ya usadas (reutilízalas si es lo mismo): ${JSON.stringify(ya)}\n\n` : '') +
+      `Respuestas a corregir (${entrada.length}):\n${JSON.stringify(entrada)}`;
+    sala.correccion.llamadasIA++;
+    const json = await conReintentos(async () => extraerJSON(await llamarIA(SISTEMA_ARBITRO, user, Math.min(16000, 400 + entrada.length * 160))));
+    const lista = Array.isArray(json?.resultados) ? json.resultados : [];
+    const faltan = [];
+    const recibidos = new Map(lista.map((x) => [String(x?.id), x]));
+    for (const [sid, it] of mapa) {
+      const raw = recibidos.get(sid);
+      if (!raw) { faltan.push(it); continue; }
+      const v = veredicto(raw);
+      // Ya se comprobó la letra literal; si la IA detecta que bien escrita NO empieza por la letra (error forzado), no vale
+      if (v.letraOk === false && v.estado === 'correcta') { v.estado = 'incorrecta'; v.explicacion = v.explicacion || `Bien escrita no empieza por la ${it.letra}.`; }
+      if (!v.entidad) v.entidad = slug(v.normalizada || it.respuesta);
+      aplicarEval(sala, it.id, { texto: it.respuesta, fuente: 'ia', ...v });
+      if (v.estado !== 'dudosa' && v.confianza >= 0.85) guardarCache(it.categoria, it.respuesta, v);
+    }
+    if (faltan.length) {
+      if (intentoExtra) return corregirLote(sala, faltan, false);
+      for (const it of faltan) aplicarEval(sala, it.id, { texto: it.respuesta, estado: 'dudosa', fuente: 'ia', entidad: slug(it.respuesta), confianza: 0, explicacion: 'El árbitro no devolvió veredicto.' });
+    }
+  }
+
+  function guardarCache(cat, texto, v) {
+    st.cache[claveCache(cat, texto)] = {
+      estado: v.estado, entidad: v.entidad, normalizada: v.normalizada, correccion: v.correccion,
+      explicacion: v.explicacion, inventada: v.inventada, creativa: v.creativa, confianza: v.confianza, ts: Date.now(), usos: 0
+    };
+    const claves = Object.keys(st.cache);
+    if (claves.length > MAX_CACHE) {
+      claves.sort((a, b) => (st.cache[a].ts || 0) - (st.cache[b].ts || 0));
+      for (const k of claves.slice(0, claves.length - MAX_CACHE)) delete st.cache[k];
+    }
+  }
+
+  async function segundaPasada(sala, dudosas) {
+    const entrada = [];
+    const mapa = new Map();
+    await Promise.all(dudosas.map(async (e, k) => {
+      const r = sala.rondas.find((x) => x.n === e.ronda);
+      const fuente = await wiki(e.texto);
+      const sid = 'd' + k;
+      mapa.set(sid, e);
+      entrada.push({ id: sid, categoria: CAT[e.cat].nombre, letra: r.letra, respuesta: e.texto, wikipedia: fuente || '(sin resultados)' });
+    }));
+    sala.correccion.llamadasIA++;
+    const user = `Segunda revisión de respuestas dudosas. Tienes resultados de búsqueda en Wikipedia en español como fuente (pueden no ser relevantes). Si ahora puedes verificarla con seguridad, decide; si no, deja "dudosa".\nCriterios:\n${criteriosDeLote(dudosas.map((e) => ({ categoria: e.cat })))}\n\n${JSON.stringify(entrada)}`;
+    const json = await conReintentos(async () => extraerJSON(await llamarIA(SISTEMA_ARBITRO, user, 400 + entrada.length * 180)), 2);
+    for (const raw of json?.resultados || []) {
+      const e = mapa.get(String(raw?.id));
+      if (!e) continue;
+      const v = veredicto(raw);
+      if (v.estado === 'dudosa') continue;
+      if (!v.entidad) v.entidad = e.entidad;
+      aplicarEval(sala, e.id, { texto: e.texto, fuente: 'ia+wikipedia', ...v });
+      if (v.confianza >= 0.9) guardarCache(e.cat, e.texto, v);
+    }
+  }
+
+  // ---------- Puntuación (la decide SIEMPRE el servidor) ----------
+  function puntuar(sala) {
+    const P = sala.config.puntos;
+    for (const r of sala.rondas) {
+      for (const cat of r.cats) {
+        const evs = r.participantes.map((p) => sala.evals[evId(r.n, cat, p)]).filter(Boolean);
+        const validas = evs.filter((e) => e.estado === 'correcta');
+        const cuenta = new Map();
+        for (const e of validas) { const k = e.entidad || slug(e.texto); cuenta.set(k, (cuenta.get(k) || 0) + 1); }
+        for (const e of evs) {
+          if (e.estado !== 'correcta') { e.puntos = 0; e.tipo = e.estado; continue; }
+          const k = e.entidad || slug(e.texto);
+          if (validas.length === 1) { e.puntos = P.unico; e.tipo = 'solo'; }
+          else if (cuenta.get(k) === 1) { e.puntos = P.nuevo; e.tipo = 'unica'; }
+          else { e.puntos = P.repetida; e.tipo = 'repetida'; }
+        }
+      }
+    }
+  }
+
+  // ---------- Reclamaciones ----------
+  const pendientes = (sala) => Object.values(sala.evals || {}).filter((e) => e.reclamacion && ['revisando', 'votacion', 'anfitrion'].includes(e.reclamacion.estado));
+
+  function votantes(sala, ev) {
+    return activos(sala).map((j) => j.id).filter((p) => p !== ev.pid);
+  }
+  function cambiarEstado(sala, ev, nuevo, por, motivo) {
+    if (ev.estado === nuevo) return;
+    ev.cambios.push({ de: ev.estado, a: nuevo, por, motivo: limpio(motivo, 160), ts: Date.now() });
+    ev.estado = nuevo;
+    if (nuevo === 'correcta' && !ev.entidad) ev.entidad = slug(ev.texto);
+  }
+  function objetivo(ev) {
+    // Lo que pide la reclamación: invertir el veredicto (las dudosas se votan como "¿vale?")
+    return ev.estado === 'correcta' ? 'incorrecta' : 'correcta';
+  }
+  function cerrarReclamacion(sala, ev, aceptada, por, motivo) {
+    const rec = ev.reclamacion;
+    rec.estado = aceptada ? 'aceptada' : 'rechazada';
+    rec.resuelta = Date.now();
+    rec.resueltaPor = por;
+    if (aceptada) cambiarEstado(sala, ev, rec.objetivo || objetivo(ev), por, motivo);
+    else if (ev.estado === 'dudosa') cambiarEstado(sala, ev, 'incorrecta', por, motivo);
+    puntuar(sala);
+    sala.resultadosVersion++;
+    tocar(sala, true);
+  }
+  function comprobarVotacion(sala, ev) {
+    const rec = ev.reclamacion;
+    if (!rec || rec.estado !== 'votacion') return;
+    const vs = votantes(sala, ev);
+    const si = vs.filter((p) => rec.votos[p] === true).length;
+    const no = vs.filter((p) => rec.votos[p] === false).length;
+    const n = vs.length;
+    if (n === 0) { if (sala.config.resolucion.anfitrion) { rec.estado = 'anfitrion'; tocar(sala); } else cerrarReclamacion(sala, ev, false, 'votacion', 'Nadie puede votar.'); return; }
+    if (si * 2 > n) cerrarReclamacion(sala, ev, true, 'votacion', `Votación ${si}-${no}`);
+    else if (no * 2 >= n) cerrarReclamacion(sala, ev, false, 'votacion', `Votación ${si}-${no}`);
+  }
+
+  async function revisarReclamacion(sala, id) {
+    const ev = sala.evals[id];
+    if (!ev?.reclamacion || ev.reclamacion.estado !== 'revisando') return;
+    const rec = ev.reclamacion;
+    const r = sala.rondas.find((x) => x.n === ev.ronda);
+    const pasarAVoto = () => {
+      rec.estado = sala.config.resolucion.votacion ? 'votacion' : (sala.config.resolucion.anfitrion ? 'anfitrion' : 'rechazada');
+      if (rec.estado === 'rechazada') { cerrarReclamacion(sala, ev, false, 'ia', 'La IA mantiene su veredicto.'); return; }
+      sala.resultadosVersion++;
+      tocar(sala, true);
+    };
+    if (!sala.config.resolucion.ia || !proveedorIA()) return pasarAVoto();
+    try {
+      const fuente = await wiki(ev.texto);
+      const entrada = [{ id: 'x', categoria: CAT[ev.cat].nombre, letra: r.letra, respuesta: ev.texto, veredictoAnterior: ev.estado, explicacionAnterior: ev.explicacion || '', motivoReclamacion: rec.motivo || '', wikipedia: fuente || '(sin resultados)' }];
+      const user = `REVISIÓN DE UNA RECLAMACIÓN. Vuelve a juzgar esta respuesta desde cero, con imparcialidad: no te dejes convencer solo por el motivo del jugador, pero corrige el veredicto anterior si era un error. Puedes usar el resultado de Wikipedia como fuente.\nCriterio: ${CAT[ev.cat].nombre}: ${CRITERIO_CAT[ev.cat]}\n\n${JSON.stringify(entrada)}`;
+      const json = await conReintentos(async () => extraerJSON(await llamarIA(SISTEMA_ARBITRO, user, 800)), 2);
+      const v = veredicto((json?.resultados || [])[0]);
+      rec.ia = { estado: v.estado, explicacion: v.explicacion, confianza: v.confianza };
+      if (v.estado !== 'dudosa' && v.estado === rec.objetivo && v.confianza >= 0.7) {
+        if (v.entidad) ev.entidad = v.entidad;
+        ev.explicacion = v.explicacion || ev.explicacion;
+        if (v.confianza >= 0.9) guardarCache(ev.cat, ev.texto, v);
+        return cerrarReclamacion(sala, ev, true, 'ia', 'Segunda revisión de la IA');
+      }
+      pasarAVoto();
+    } catch (e) {
+      rec.ia = { error: String(e.message || e).slice(0, 160) };
+      pasarAVoto();
+    }
+  }
+
+  // ---------- Final: clasificación, premios, estadísticas, logros ----------
+  function finalizar(sala) {
+    puntuar(sala);
+    const ids = sala.jugadores.map((j) => j.id);
+    const por = Object.fromEntries(ids.map((id) => [id, {
+      id, name: nombre(id), foto: foto(id), puntos: 0, correctas: 0, incorrectas: 0, unicas: 0, repetidas: 0, solo: 0,
+      inventadas: 0, vacias: 0, dudosas: 0, stops: 0, futbolOk: 0, creativas: 0, reclamacionesAceptadas: 0, rondasPerfectas: 0, porCategoria: {}
+    }]));
+    for (const e of Object.values(sala.evals)) {
+      const x = por[e.pid]; if (!x) continue;
+      x.puntos += e.puntos || 0;
+      const pc = x.porCategoria[e.cat] || (x.porCategoria[e.cat] = { ok: 0, total: 0 });
+      pc.total++;
+      if (e.estado === 'correcta') {
+        x.correctas++; pc.ok++;
+        if (e.tipo === 'repetida') x.repetidas++; else x.unicas++;
+        if (e.tipo === 'solo') x.solo++;
+        if (CATS_FUTBOL.includes(e.cat)) x.futbolOk++;
+        if (e.creativa) x.creativas++;
+      } else if (e.estado === 'vacia') x.vacias++;
+      else if (e.estado === 'dudosa') x.dudosas++;
+      else { x.incorrectas++; if (e.inventada) x.inventadas++; }
+      if (e.reclamacion?.estado === 'aceptada' && e.reclamacion.por === e.pid) x.reclamacionesAceptadas++;
+    }
+    for (const r of sala.rondas) {
+      if (r.stopPor && por[r.stopPor]) por[r.stopPor].stops++;
+      for (const p of r.participantes) {
+        if (!por[p]) continue;
+        const todas = r.cats.every((c) => { const e = sala.evals[evId(r.n, c, p)]; return e && e.estado === 'correcta' && e.tipo !== 'repetida'; });
+        if (todas && r.cats.length) por[p].rondasPerfectas++;
+      }
+    }
+    // Clasificación: puntos; desempate por respuestas válidas únicas; si sigue, se comparte puesto
+    const lista = Object.values(por).sort((a, b) => b.puntos - a.puntos || b.unicas - a.unicas || a.name.localeCompare(b.name, 'es'));
+    lista.forEach((x, i) => {
+      const prev = lista[i - 1];
+      x.puesto = prev && prev.puntos === x.puntos && prev.unicas === x.unicas ? prev.puesto : i + 1;
+    });
+    // Premios especiales (humorísticos, sin puntos)
+    const campo = { diccionario: 'correctas', original: 'unicas', reystop: 'stops', inventor: 'inventadas', futbol: 'futbolOk', creativo: 'creativas', despistado: 'vacias', incomprendido: 'reclamacionesAceptadas' };
+    const premios = [];
+    for (const p of PREMIOS) {
+      const k = campo[p.id];
+      const max = Math.max(0, ...lista.map((x) => x[k]));
+      if (max <= 0) continue;
+      premios.push({ ...p, valor: max, ganadores: lista.filter((x) => x[k] === max).map((x) => ({ id: x.id, name: x.name, foto: x.foto })) });
+    }
+    // Estadísticas y logros (solo una vez por partida)
+    const nuevosLogros = {};
+    if (!sala.statsAplicadas) {
+      sala.statsAplicadas = true;
+      for (const x of lista) {
+        const s = st.jugadores[x.id] || (st.jugadores[x.id] = statsVacias(x.name));
+        s.name = x.name;
+        s.partidas++; s.puntos += x.puntos; s.record = Math.max(s.record, x.puntos);
+        for (const k of ['correctas', 'incorrectas', 'unicas', 'repetidas', 'inventadas', 'vacias', 'dudosas', 'stops', 'futbolOk', 'rondasPerfectas', 'reclamacionesAceptadas']) s[k] = (s[k] || 0) + x[k];
+        for (const [c, v] of Object.entries(x.porCategoria)) {
+          const pc = s.porCategoria[c] || (s.porCategoria[c] = { ok: 0, total: 0 });
+          pc.ok += v.ok; pc.total += v.total;
+        }
+        if (x.puesto <= 3) s.podios++;
+        if (x.puesto === 1) { s.ganadas++; s.rachaActual++; s.mejorRacha = Math.max(s.mejorRacha, s.rachaActual); } else s.rachaActual = 0;
+        s.ultima = Date.now();
+        for (const l of LOGROS) {
+          if (!s.logros[l.id] && l.ok(s)) {
+            s.logros[l.id] = Date.now();
+            (nuevosLogros[x.id] || (nuevosLogros[x.id] = [])).push({ id: l.id, emoji: l.emoji, titulo: l.titulo });
+          }
+        }
+      }
+      // Historial (para volver a consultar todo)
+      st.historial.unshift({
+        id: sala.partidaId, code: sala.code, ts: Date.now(), inicio: sala.rondas[0]?.inicio || sala.creada,
+        config: { rondas: sala.config.rondas, puntos: sala.config.puntos },
+        clasificacion: lista.map((x) => ({ id: x.id, name: x.name, puntos: x.puntos, puesto: x.puesto, correctas: x.correctas, unicas: x.unicas })),
+        premios: premios.map((p) => ({ id: p.id, emoji: p.emoji, titulo: p.titulo, ganadores: p.ganadores.map((g) => g.name) })),
+        detalle: detalleResultados(sala, true)
+      });
+      st.historial = st.historial.slice(0, MAX_HISTORIAL);
+    }
+    sala.final = { clasificacion: lista, premios, nuevosLogros: sala.final?.nuevosLogros || nuevosLogros };
+    sala.fase = 'final';
+    tocar(sala, true);
+  }
+
+  // Resultados ronda a ronda (respuestas de todos: solo se pueden ver al acabar)
+  function detalleResultados(sala, compacto = false) {
+    return {
+      jugadores: sala.jugadores.map((j) => ({ id: j.id, name: j.name, ...(compacto ? {} : { foto: foto(j.id) }) })),
+      rondas: sala.rondas.map((r) => ({
+        n: r.n, letra: r.letra, cats: r.cats, participantes: r.participantes,
+        stopPor: r.stopPor ? nombre(r.stopPor) : null, porVoto: r.porVoto,
+        celdas: Object.fromEntries(r.cats.map((c) => [c, Object.fromEntries(r.participantes.map((p) => {
+          const e = sala.evals[evId(r.n, c, p)] || { estado: 'vacia', texto: '' };
+          const base = { texto: e.texto || '', estado: e.estado, tipo: e.tipo || e.estado, puntos: e.puntos || 0, explicacion: e.explicacion || '', correccion: e.correccion || '' };
+          if (compacto) return [p, base];
+          return [p, {
+            ...base, id: evId(r.n, c, p), fuente: e.fuente, confianza: e.confianza, creativa: !!e.creativa, inventada: !!e.inventada,
+            letraFallo: e.fuente === 'reglas' && e.estado === 'incorrecta',
+            cambios: e.cambios || [],
+            reclamacion: e.reclamacion ? {
+              estado: e.reclamacion.estado, auto: !!e.reclamacion.auto, por: e.reclamacion.por ? nombre(e.reclamacion.por) : null, porId: e.reclamacion.por,
+              motivo: e.reclamacion.motivo, objetivo: e.reclamacion.objetivo || objetivo(e), ia: e.reclamacion.ia || null,
+              si: Object.values(e.reclamacion.votos || {}).filter((x) => x === true).length,
+              no: Object.values(e.reclamacion.votos || {}).filter((x) => x === false).length,
+              votos: e.reclamacion.votos || {}, votantes: votantes(sala, e).length
+            } : null
+          }];
+        }))]))
+      }))
+    };
+  }
+
+  // ---------- Limpieza de salas viejas ----------
+  setInterval(() => {
+    const ahora = Date.now();
+    let cambio = false;
+    for (const s of Object.values(st.salas)) {
+      const limite = ['sala', 'final'].includes(s.fase) ? 12 * 3600e3 : 72 * 3600e3;
+      if (ahora - (s.actualizada || 0) > limite && !conexiones.get(s.code)?.size) { delete st.salas[s.code]; cambio = true; }
+    }
+    if (cambio) guardar();
+  }, 30 * 60e3).unref();
+
+  // =====================================================================
+  // RUTAS
+  // =====================================================================
+  const base = '/api/stop';
+  const handler = (fn) => async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    try { await listo; } catch { /* sigue */ }
+    try { await tkt.listo; } catch { /* sigue */ }
+    try { await fn(req, res); } catch (e) {
+      console.error('STOP:', e);
+      if (!res.headersSent) res.status(500).json({ error: 'Error del servidor. Inténtalo de nuevo.' });
+    }
+  };
+  const err = (res, code, msg, extra = {}) => res.status(code).json({ error: msg, ...extra });
+  // Acciones dentro de una sala: comprueba identidad, sala y que el jugador esté en ella
+  function enSala(req, res) {
+    const yo = quien(req);
+    if (!yo) { err(res, 403, 'Elige quién eres primero.', { identidad: true }); return null; }
+    const sala = salaDe(req.body?.code ?? req.query?.code);
+    if (!sala) { err(res, 404, 'Esa sala no existe o ya ha caducado.'); return null; }
+    const j = jugadorDe(sala, yo.id);
+    if (!j) { err(res, 403, 'No estás en esta sala.'); return null; }
+    return { yo, sala, j };
+  }
+
+  app.get(`${base}/info`, handler((req, res) => {
+    res.json({ ok: true, categorias: STOP_CATEGORIAS, letras: ABC, dificiles: LETRAS_DIFICILES, config: DEFAULT_CONFIG(), premios: PREMIOS, logros: LOGROS.map(({ ok, ...l }) => l), ia: !!proveedorIA(), maxJugadores: MAX_JUGADORES, minJugadores: MIN_JUGADORES });
+  }));
+
+  app.get(`${base}/yo`, handler((req, res) => {
+    const yo = quien(req);
+    const usuarios = tkt.usuarios().filter((u) => !u.taken).map((u) => ({ id: u.id, name: u.name }));
+    if (!yo) return res.json({ ok: true, yo: null, usuarios });
+    const activa = Object.values(st.salas).filter((s) => { const j = jugadorDe(s, yo.id); return j && !j.fuera && s.fase !== 'final'; })
+      .sort((a, b) => b.actualizada - a.actualizada)[0];
+    res.json({ ok: true, yo: { ...yo, foto: foto(yo.id) }, salaActiva: activa ? activa.code : null, usuarios });
+  }));
+
+  app.post(`${base}/crear`, handler((req, res) => {
+    const yo = quien(req);
+    if (!yo) return err(res, 403, 'Elige quién eres primero.', { identidad: true });
+    quitarDeOtrasSalas(yo.id, null);
+    const sala = salaNueva(yo.id);
+    sala.jugadores.push({ id: yo.id, name: yo.name, listo: true, unido: Date.now() });
+    if (req.body?.config) sala.config = sanearConfig(req.body.config, sala.config);
+    tocar(sala, true);
+    res.json({ ok: true, code: sala.code });
+  }));
+
+  app.post(`${base}/unirse`, handler((req, res) => {
+    const yo = quien(req);
+    if (!yo) return err(res, 403, 'Elige quién eres primero.', { identidad: true });
+    const sala = salaDe(req.body?.code);
+    if (!sala) return err(res, 404, 'No hay ninguna sala con ese código.');
+    if (sala.expulsados.includes(yo.id)) return err(res, 403, 'Te han echado de esta sala. 🥲');
+    const j = jugadorDe(sala, yo.id);
+    if (j) {
+      // Reconexión (o vuelta tras salir a mitad): no se pierde nada
+      if (j.fuera) { j.fuera = false; if (!activos(sala).some((x) => x.id === sala.host)) sala.host = yo.id; }
+      quitarDeOtrasSalas(yo.id, sala.code);
+      tocar(sala);
+      return res.json({ ok: true, code: sala.code });
+    }
+    if (sala.fase !== 'sala') return err(res, 409, 'Esa partida ya ha empezado.');
+    if (sala.jugadores.length >= MAX_JUGADORES) return err(res, 409, `La sala está llena (máximo ${MAX_JUGADORES}).`);
+    quitarDeOtrasSalas(yo.id, sala.code);
+    sala.jugadores.push({ id: yo.id, name: yo.name, listo: false, unido: Date.now() });
+    tocar(sala, true);
+    res.json({ ok: true, code: sala.code });
+  }));
+
+  app.post(`${base}/salir`, handler((req, res) => {
+    const c = enSala(req, res); if (!c) return;
+    salirDe(c.sala, c.yo.id);
+    if (!activos(c.sala).length && c.sala.fase === 'sala') delete st.salas[c.sala.code];
+    guardar(true);
+    res.json({ ok: true });
+  }));
+
+  app.post(`${base}/expulsar`, handler((req, res) => {
+    const c = enSala(req, res); if (!c) return;
+    const { sala, yo } = c;
+    if (sala.host !== yo.id) return err(res, 403, 'Solo el anfitrión puede echar a alguien.');
+    if (sala.fase !== 'sala') return err(res, 409, 'Solo se puede echar a alguien antes de empezar.');
+    const id = String(req.body?.jugador || '');
+    if (id === yo.id) return err(res, 400, 'No te puedes echar a ti mismo.');
+    if (!jugadorDe(sala, id)) return err(res, 404, 'Ese jugador no está en la sala.');
+    sala.jugadores = sala.jugadores.filter((j) => j.id !== id);
+    sala.expulsados.push(id);
+    tocar(sala, true);
+    const set = conexiones.get(sala.code)?.get(id);
+    if (set) for (const r of set) { try { r.write(`event: expulsado\ndata: {}\n\n`); } catch { /* nada */ } }
+    res.json({ ok: true });
+  }));
+
+  app.post(`${base}/listo`, handler((req, res) => {
+    const c = enSala(req, res); if (!c) return;
+    if (c.sala.fase !== 'sala') return err(res, 409, 'La partida ya ha empezado.');
+    c.j.listo = c.sala.host === c.yo.id ? true : !!req.body?.listo;
+    tocar(c.sala);
+    res.json({ ok: true });
+  }));
+
+  app.post(`${base}/config`, handler((req, res) => {
+    const c = enSala(req, res); if (!c) return;
+    if (c.sala.host !== c.yo.id) return err(res, 403, 'Solo el anfitrión cambia la configuración.');
+    if (c.sala.fase !== 'sala') return err(res, 409, 'La partida ya ha empezado.');
+    c.sala.config = sanearConfig(req.body?.config, c.sala.config);
+    tocar(c.sala);
+    res.json({ ok: true, config: c.sala.config });
+  }));
+
+  app.post(`${base}/empezar`, handler((req, res) => {
+    const c = enSala(req, res); if (!c) return;
+    const { sala, yo } = c;
+    if (sala.host !== yo.id) return err(res, 403, 'Solo el anfitrión puede empezar.');
+    if (sala.fase !== 'sala') return err(res, 409, 'La partida ya ha empezado.');
+    const act = activos(sala);
+    if (act.length < MIN_JUGADORES) return err(res, 409, `Hacen falta al menos ${MIN_JUGADORES} jugadores.`);
+    const noListos = act.filter((j) => !j.listo && j.id !== sala.host);
+    if (noListos.length) return err(res, 409, `Faltan por estar preparados: ${noListos.map((j) => j.name).join(', ')}.`);
+    sala.config = sanearConfig({}, sala.config);
+    nuevaRonda(sala);
+    tocar(sala, true);
+    res.json({ ok: true });
+  }));
+
+  app.post(`${base}/respuestas`, handler((req, res) => {
+    const c = enSala(req, res); if (!c) return;
+    const { sala, yo } = c;
+    const r = sala.rondas[sala.rondas.length - 1];
+    if (sala.fase !== 'jugando' || !r || r.fin || Number(req.body?.ronda) !== r.n) return err(res, 409, 'La ronda ya está cerrada.', { cerrada: true });
+    if (!r.participantes.includes(yo.id)) return err(res, 409, 'Esta ronda la ves desde fuera; juegas la siguiente.');
+    guardarRespuestas(sala, r, yo.id, req.body?.respuestas);
+    sala.actualizada = Date.now();
+    guardar();
+    emitirPronto(sala); // solo cambia el contador de categorías rellenadas
+    res.json({ ok: true });
+  }));
+
+  app.post(`${base}/stop`, handler((req, res) => {
+    const c = enSala(req, res); if (!c) return;
+    const { sala, yo } = c;
+    const r = sala.rondas[sala.rondas.length - 1];
+    if (sala.fase !== 'jugando' || !r || r.fin || Number(req.body?.ronda) !== r.n) return err(res, 409, 'La ronda ya está cerrada.', { cerrada: true });
+    if (!r.participantes.includes(yo.id)) return err(res, 409, 'No juegas esta ronda.');
+    guardarRespuestas(sala, r, yo.id, req.body?.respuestas);
+    const mias = r.respuestas[yo.id] || {};
+    const vacias = r.cats.filter((k) => !String(mias[k] || '').trim());
+    if (vacias.length && !sala.config.stopConVacias) return err(res, 409, `Te faltan ${vacias.length} categoría(s) por rellenar.`);
+    cerrarRonda(sala, yo.id, false);
+    res.json({ ok: true });
+  }));
+
+  app.post(`${base}/votar-cierre`, handler((req, res) => {
+    const c = enSala(req, res); if (!c) return;
+    const { sala, yo } = c;
+    const r = sala.rondas[sala.rondas.length - 1];
+    if (sala.fase !== 'jugando' || !r || r.fin) return err(res, 409, 'La ronda ya está cerrada.');
+    const quiere = req.body?.voto !== false;
+    r.votosCerrar = r.votosCerrar.filter((p) => p !== yo.id);
+    if (quiere) r.votosCerrar.push(yo.id);
+    tocar(sala);
+    comprobarVotoCierre(sala);
+    res.json({ ok: true });
+  }));
+
+  app.post(`${base}/siguiente`, handler((req, res) => {
+    const c = enSala(req, res); if (!c) return;
+    const { sala, yo } = c;
+    if (sala.fase !== 'pausa') return err(res, 409, 'No toca nueva ronda ahora.');
+    const hostOnline = online(sala, sala.host) && activos(sala).some((j) => j.id === sala.host);
+    if (sala.host !== yo.id && hostOnline) return err(res, 403, 'La siguiente ronda la lanza el anfitrión.');
+    if (sala.host !== yo.id) sala.host = yo.id; // el anfitrión se ha ido: toma el mando quien pulsa
+    nuevaRonda(sala);
+    tocar(sala, true);
+    res.json({ ok: true });
+  }));
+
+  app.post(`${base}/reintentar`, handler((req, res) => {
+    const c = enSala(req, res); if (!c) return;
+    const { sala } = c;
+    if (sala.fase !== 'corrigiendo') return err(res, 409, 'No hay ninguna corrección que reintentar.');
+    if (corrigiendo.has(sala.code)) return err(res, 409, 'La corrección ya está en marcha.');
+    corregir(sala);
+    res.json({ ok: true });
+  }));
+
+  app.get(`${base}/resultados`, handler((req, res) => {
+    const yo = quien(req);
+    const sala = salaDe(req.query.code);
+    if (!yo || !sala || !jugadorDe(sala, yo.id)) return err(res, 403, 'No estás en esa sala.');
+    if (!['resultados', 'final'].includes(sala.fase)) return err(res, 409, 'Los resultados salen cuando el árbitro termine de corregir.');
+    res.json({ ok: true, version: sala.resultadosVersion, ...detalleResultados(sala), resolucion: sala.config.resolucion, pendientes: pendientes(sala).length, puntos: sala.config.puntos });
+  }));
+
+  app.post(`${base}/reclamar`, handler((req, res) => {
+    const c = enSala(req, res); if (!c) return;
+    const { sala, yo } = c;
+    if (sala.fase !== 'resultados') return err(res, 409, 'Ahora no se puede reclamar.');
+    const ev = sala.evals[String(req.body?.id || '')];
+    if (!ev) return err(res, 404, 'Esa respuesta no existe.');
+    if (ev.estado === 'vacia') return err(res, 400, 'Una respuesta vacía no se puede reclamar.');
+    if (ev.fuente === 'reglas') return err(res, 400, 'No empieza por la letra: eso no se puede reclamar.');
+    if (ev.reclamacion && ev.reclamacion.estado !== 'rechazada' && ev.reclamacion.estado !== 'aceptada') return err(res, 409, 'Esa respuesta ya está en revisión.');
+    if (ev.reclamacion && (ev.reclamacion.estado === 'aceptada' || ev.reclamacion.estado === 'rechazada') && !ev.reclamacion.auto) return err(res, 409, 'Esa respuesta ya se reclamó una vez.');
+    ev.reclamacion = { por: yo.id, motivo: limpio(req.body?.motivo, 200), ts: Date.now(), estado: 'revisando', votos: {}, objetivo: objetivo(ev) };
+    sala.resultadosVersion++;
+    tocar(sala, true);
+    res.json({ ok: true });
+    revisarReclamacion(sala, ev.id);
+  }));
+
+  app.post(`${base}/votar`, handler((req, res) => {
+    const c = enSala(req, res); if (!c) return;
+    const { sala, yo } = c;
+    const ev = sala.evals[String(req.body?.id || '')];
+    if (!ev?.reclamacion || ev.reclamacion.estado !== 'votacion') return err(res, 409, 'Esa votación ya está cerrada.');
+    if (ev.pid === yo.id) return err(res, 403, 'No puedes votar tu propia respuesta.');
+    if (c.j.fuera) return err(res, 403, 'Has salido de la partida.');
+    ev.reclamacion.votos[yo.id] = req.body?.voto === true;
+    sala.resultadosVersion++;
+    tocar(sala);
+    comprobarVotacion(sala, ev);
+    res.json({ ok: true });
+  }));
+
+  app.post(`${base}/resolver`, handler((req, res) => {
+    const c = enSala(req, res); if (!c) return;
+    const { sala, yo } = c;
+    if (sala.host !== yo.id) return err(res, 403, 'Solo el anfitrión puede resolver a mano.');
+    if (!sala.config.resolucion.anfitrion) return err(res, 403, 'La resolución del anfitrión está desactivada.');
+    const ev = sala.evals[String(req.body?.id || '')];
+    if (!ev?.reclamacion || !['votacion', 'anfitrion', 'revisando'].includes(ev.reclamacion.estado)) return err(res, 409, 'No hay nada que resolver en esa respuesta.');
+    ev.reclamacion.objetivo = ev.reclamacion.objetivo || objetivo(ev);
+    const valida = req.body?.valida === true;
+    const aceptada = (ev.reclamacion.objetivo === 'correcta') === valida;
+    cerrarReclamacion(sala, ev, aceptada, 'anfitrion', `Decisión del anfitrión (${nombre(yo.id)})`);
+    res.json({ ok: true });
+  }));
+
+  app.post(`${base}/finalizar`, handler((req, res) => {
+    const c = enSala(req, res); if (!c) return;
+    const { sala, yo } = c;
+    if (sala.fase !== 'resultados') return err(res, 409, 'Todavía no se puede cerrar la partida.');
+    if (sala.host !== yo.id && online(sala, sala.host)) return err(res, 403, 'El podio lo destapa el anfitrión.');
+    const p = pendientes(sala).length;
+    if (p) return err(res, 409, `Quedan ${p} reclamación(es) por resolver.`);
+    finalizar(sala);
+    res.json({ ok: true });
+  }));
+
+  app.post(`${base}/revancha`, handler((req, res) => {
+    const c = enSala(req, res); if (!c) return;
+    const { sala, yo } = c;
+    if (sala.fase !== 'final') return err(res, 409, 'La partida aún no ha terminado.');
+    if (sala.host !== yo.id && online(sala, sala.host)) return err(res, 403, 'La revancha la lanza el anfitrión.');
+    Object.assign(sala, {
+      partidaId: crypto.randomUUID(), host: yo.id, fase: 'sala', letrasUsadas: [], categoriasFijas: null, rondas: [],
+      correccion: null, evals: {}, resultadosVersion: 0, final: null, statsAplicadas: false
+    });
+    sala.jugadores = activos(sala).map((j) => ({ ...j, listo: j.id === yo.id }));
+    tocar(sala, true);
+    res.json({ ok: true });
+  }));
+
+  // ---------- Directo (SSE) ----------
+  app.get(`${base}/stream`, handler((req, res) => {
+    const yo = quien(req);
+    const sala = salaDe(req.query.code);
+    if (!yo || !sala || !jugadorDe(sala, yo.id)) return err(res, 403, 'No estás en esa sala.');
+    res.set({ 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+    res.flushHeaders?.();
+    res.write('retry: 2000\n\n');
+    if (!conexiones.has(sala.code)) conexiones.set(sala.code, new Map());
+    const mapa = conexiones.get(sala.code);
+    if (!mapa.has(yo.id)) mapa.set(yo.id, new Set());
+    const set = mapa.get(yo.id);
+    const eraOffline = set.size === 0;
+    set.add(res);
+    clearTimeout(offlineTimers.get(`${sala.code}|${yo.id}`));
+    if (eraOffline) emitir(sala); else res.write(`data: ${JSON.stringify(vista(sala, yo.id))}\n\n`);
+    req.on('close', () => {
+      set.delete(res);
+      if (set.size) return;
+      // Avisamos de la desconexión enseguida; si es el anfitrión y no vuelve, pasa el mando
+      emitirPronto(sala);
+      const k = `${sala.code}|${yo.id}`;
+      offlineTimers.set(k, setTimeout(() => {
+        offlineTimers.delete(k);
+        if (!st.salas[sala.code] || online(sala, yo.id)) return;
+        if (sala.host === yo.id && activos(sala).some((j) => j.id !== yo.id && online(sala, j.id))) { transferirHost(sala); tocar(sala); }
+      }, 45000));
+    });
+  }));
+  setInterval(() => {
+    for (const mapa of conexiones.values()) for (const set of mapa.values()) for (const r of set) { try { r.write(':ping\n\n'); } catch { /* nada */ } }
+  }, 20000).unref();
+
+  // ---------- Clasificación, historial, estadísticas, logros ----------
+  function inicioPeriodo(periodo) {
+    const hoy = dia(Date.now());
+    const [y, m, d] = hoy.split('-').map(Number);
+    if (periodo === 'semana') {
+      const dt = new Date(Date.UTC(y, m - 1, d));
+      const dow = (dt.getUTCDay() + 6) % 7; // lunes = 0
+      return new Date(Date.UTC(y, m - 1, d - dow)).toISOString().slice(0, 10);
+    }
+    if (periodo === 'mes') return `${y}-${String(m).padStart(2, '0')}-01`;
+    if (periodo === 'anio') return `${y}-01-01`;
+    return null;
+  }
+  app.get(`${base}/ranking`, handler((req, res) => {
+    const periodo = ['semana', 'mes', 'anio', 'total'].includes(req.query.periodo) ? req.query.periodo : 'total';
+    const desde = inicioPeriodo(periodo);
+    const tabla = new Map();
+    const fila = (id, name) => { if (!tabla.has(id)) tabla.set(id, { id, name, foto: foto(id), partidas: 0, ganadas: 0, podios: 0, puntos: 0, record: 0 }); return tabla.get(id); };
+    if (!desde) {
+      for (const [id, s] of Object.entries(st.jugadores)) Object.assign(fila(id, s.name), { partidas: s.partidas, ganadas: s.ganadas, podios: s.podios, puntos: s.puntos, record: s.record });
+    } else {
+      for (const h of st.historial) {
+        if (dia(h.ts) < desde) continue;
+        for (const x of h.clasificacion) {
+          const f = fila(x.id, x.name);
+          f.partidas++; f.puntos += x.puntos; f.record = Math.max(f.record, x.puntos);
+          if (x.puesto === 1) f.ganadas++;
+          if (x.puesto <= 3) f.podios++;
+        }
+      }
+    }
+    const lista = [...tabla.values()].filter((f) => f.partidas > 0)
+      .sort((a, b) => b.ganadas - a.ganadas || b.puntos - a.puntos || a.name.localeCompare(b.name, 'es'));
+    res.json({ ok: true, periodo, desde, ranking: lista });
+  }));
+
+  app.get(`${base}/historial`, handler((req, res) => {
+    res.json({ ok: true, partidas: st.historial.map((h) => ({ id: h.id, ts: h.ts, rondas: h.detalle?.rondas?.length || 0, clasificacion: h.clasificacion, premios: h.premios })) });
+  }));
+  app.get(`${base}/historial/:id`, handler((req, res) => {
+    const h = st.historial.find((x) => x.id === req.params.id);
+    if (!h) return err(res, 404, 'Esa partida no está en el historial.');
+    res.json({ ok: true, partida: h });
+  }));
+
+  app.get(`${base}/perfil`, handler((req, res) => {
+    const id = String(req.query.id || tkt.duenoDe(req.query.token) || '').toLowerCase();
+    const s = st.jugadores[id];
+    const pct = (a, b) => (b ? Math.round((a / b) * 1000) / 10 : 0);
+    const logros = LOGROS.map(({ ok, ...l }) => ({ ...l, ts: s?.logros?.[l.id] || null }));
+    if (!s) return res.json({ ok: true, id, name: nombre(id), foto: foto(id), stats: null, logros });
+    let mejor = null, peor = null;
+    for (const [c, v] of Object.entries(s.porCategoria || {})) {
+      if (v.total < 3) continue;
+      const p = v.ok / v.total;
+      if (!mejor || p > mejor.p) mejor = { cat: c, p, ok: v.ok, total: v.total };
+      if (!peor || p < peor.p) peor = { cat: c, p, ok: v.ok, total: v.total };
+    }
+    res.json({
+      ok: true, id, name: s.name, foto: foto(id), logros,
+      stats: { ...s, logros: undefined, porcentajeVictorias: pct(s.ganadas, s.partidas), mejorCategoria: mejor, peorCategoria: peor }
+    });
+  }));
+
+  app.get(`${base}/jugadores`, handler((req, res) => {
+    res.json({ ok: true, jugadores: Object.entries(st.jugadores).map(([id, s]) => ({ id, name: s.name, foto: foto(id), partidas: s.partidas, ganadas: s.ganadas, logros: Object.keys(s.logros || {}).length })).sort((a, b) => b.partidas - a.partidas) });
+  }));
+
+  // ---------- Admin ----------
+  if (adminAuth) {
+    app.get(`${base}/admin/estado`, adminAuth, handler((req, res) => {
+      res.json({ ok: true, ia: proveedorIA(), salas: Object.values(st.salas).map((s) => ({ code: s.code, fase: s.fase, jugadores: s.jugadores.length, actualizada: s.actualizada })), cache: Object.keys(st.cache).length, historial: st.historial.length });
+    }));
+    app.post(`${base}/admin/cache/limpiar`, adminAuth, handler((req, res) => {
+      st.cache = {};
+      guardar(true);
+      res.json({ ok: true });
+    }));
+  }
+
+  return { listo };
+}
