@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+  <meta name="description" content="STOP Traketero: el STOP de toda la vida, online y con árbitro de inteligencia artificial.">
+  <meta name="theme-color" content="#ff2596">
+  <title>Traketeros · STOP Traketero</title>
+  <link rel="icon" href="assets/traketeros.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bangers&family=Inter:wght@400;600;700;800;900&display=swap">
+  <link rel="stylesheet" href="styles.css?v=23">
+  <link rel="stylesheet" href="stop.css?v=1">
+  <link rel="stylesheet" href="noche.css?v=5">
+  <script src="tema.js?v=2"></script>
+</head>
+<body class="stop-body">
+
+<header class="site-header">
+  <a class="brand" href="/" aria-label="Traketeros">
+    <img src="assets/traketeros.png" width="64" height="64" alt="Logo Traketeros">
+  </a>
+  <div class="header-copy">
+    <strong>TRAKETEROS</strong>
+    <small>LA PEÑA DE LOS TRAKETOS 🍻</small>
+  </div>
+  <nav class="nav-links">
+    <a class="header-link" href="/">🏠 El Local</a>
+    <a class="header-link" href="juegos.html">🎮 Juegos</a>
+    <a class="header-link" href="traketimetro.html">🍻 Traketímetro</a>
+    <a class="header-link" href="tkt365.html">🎰 TKT365</a>
+  </nav>
+</header>
+
+<main class="stop-main" id="app" aria-live="polite">
+  <p class="stp-cargando">Cargando el STOP…</p>
+</main>
+
+<div class="stp-modal" id="modal" hidden>
+  <div class="stp-modal-caja" role="dialog" aria-modal="true" aria-labelledby="modalTitulo">
+    <button class="stp-modal-x" id="modalCerrar" type="button" aria-label="Cerrar">✕</button>
+    <div id="modalCuerpo"></div>
+  </div>
+</div>
+
+<div class="stp-toast" id="toast" role="status" hidden></div>
+<canvas class="stp-confeti" id="confeti" aria-hidden="true"></canvas>
+
+<footer>
+  TRAKETEROS ❤️ · STOP Traketero · 2026
+</footer>
+
+<script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js" defer></script>
+<script src="stop.js?v=1" defer></script>
+</body>
+</html>

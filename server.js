@@ -12,6 +12,7 @@ import { registerHigherLower } from './higherlower.js';
 import { registerAsistente } from './asistente.js';
 import { registerTidal } from './tidal.js';
 import { registerPush } from './push.js';
+import { registerStop } from './stop.js';
 
 const app = express();
 
@@ -1912,6 +1913,18 @@ registerHigherLower({
   hoy: trakeHoy,
   ready: trakeReady,
   tkt: tkt365Api.juegos,
+  cloudinary,
+  cloudinaryOk: CLOUDINARY_OK,
+  dataDir: TRAKE_DATA_DIR
+});
+
+// ✋ STOP Traketero: multijugador online con árbitro de IA. Mismos jugadores que TKT365 y
+// la foto de la Carta del Salón de la Fama. No toca nada del Traketímetro. Ver stop.js.
+registerStop({
+  app,
+  adminAuth,
+  tkt: tkt365Api.juegos,
+  getFoto: (id) => communityData.cardPhotos[String(id || '').toLocaleLowerCase('es')]?.url || null,
   cloudinary,
   cloudinaryOk: CLOUDINARY_OK,
   dataDir: TRAKE_DATA_DIR
