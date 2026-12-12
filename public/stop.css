@@ -267,3 +267,12 @@
   .stp-card { padding: 14px; }
 }
 @media (prefers-reduced-motion: reduce) { .stp-arbitro, .stp-arbitro span, .stp-podio-col, .stp-ruleta-letra.final, .stp-stop-sello { animation: none; } }
+
+/* ---- ¿Quién corrige? ---- */
+.stp-opciones { display: grid; gap: 14px; margin-top: 14px; }
+@media (min-width: 760px) { .stp-opciones { grid-template-columns: 1fr 1fr; } }
+.stp-opcion { display: grid; gap: 8px; align-content: start; padding: 16px; border: 3px solid var(--black); border-radius: 16px; }
+.stp-opcion > span { font-size: 52px; }
+.stp-opcion > b { font-size: 20px; }
+.stp-opcion > small { font-weight: 600; }
+.stp-error .stp-gordo + .stp-gordo { margin-top: 10px; }

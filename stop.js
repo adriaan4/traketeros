@@ -93,8 +93,8 @@ const MAX_JUGADORES = 30;
 const MIN_JUGADORES = 2;
 const MAX_RONDAS = 30;
 const CRITERIOS_VERSION = 1; // súbelo si cambian las reglas del árbitro: invalida la caché
-const LOTE_MAX = 60;          // respuestas por petición a la IA
-const CONCURRENCIA_IA = 3;
+const LOTE_MAX = 30;          // respuestas por petición a la IA (lotes pequeños = respuestas que no se cortan)
+const CONCURRENCIA_IA = Math.max(1, Math.min(12, Number(process.env.STOP_IA_PARALELO) || 6)); // lotes a la vez
 const MAX_HISTORIAL = 150;
 const MAX_CACHE = 25000;
 
@@ -239,6 +239,7 @@ export function registerStop({ app, adminAuth, tkt, getFoto = () => null, cloudi
     if (forzado && tiene[forzado]) return forzado;
     return ['anthropic', 'gemini', 'openai'].find((p) => tiene[p]) || null;
   }
+  const geminiSinPensar = new Set();
   async function llamarIA(system, user, maxTokens = 8000) {
     const prov = proveedorIA();
     if (!prov) throw new Error('No hay ninguna IA configurada (falta ANTHROPIC_API_KEY, GEMINI_API_KEY u OPENAI_API_KEY).');
@@ -257,18 +258,36 @@ export function registerStop({ app, adminAuth, tkt, getFoto = () => null, cloudi
     }
     if (prov === 'gemini') {
       const m = modelo || 'gemini-2.5-flash';
-      r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent`, {
-        method: 'POST', signal,
-        headers: { 'content-type': 'application/json', 'x-goog-api-key': process.env.GEMINI_API_KEY },
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: system }] },
-          contents: [{ role: 'user', parts: [{ text: user }] }],
-          generationConfig: { temperature: 0, maxOutputTokens: maxTokens, responseMimeType: 'application/json' }
-        })
-      });
+      // Menos "pensar" = mucho más rápido. Para corregir un STOP no hace falta pensar a tope.
+      // STOP_IA_PENSAR = low (por defecto) | medium | high | no (no tocar lo del modelo)
+      const nivel = String(process.env.STOP_IA_PENSAR || 'low').toLowerCase();
+      const pedir = (conPensar) => {
+        const generationConfig = { temperature: 0, maxOutputTokens: Math.max(32768, maxTokens), responseMimeType: 'application/json' };
+        if (conPensar) generationConfig.thinkingConfig = { thinkingLevel: nivel };
+        return fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent`, {
+          method: 'POST', signal,
+          headers: { 'content-type': 'application/json', 'x-goog-api-key': process.env.GEMINI_API_KEY },
+          body: JSON.stringify({
+            systemInstruction: { parts: [{ text: system }] },
+            contents: [{ role: 'user', parts: [{ text: user }] }],
+            generationConfig
+          })
+        });
+      };
+      const usarPensar = nivel !== 'no' && !geminiSinPensar.has(m);
+      r = await pedir(usarPensar);
       d = await r.json().catch(() => ({}));
+      // Si el modelo no admite elegir el nivel de pensamiento, se recuerda y se pide sin él
+      if (!r.ok && usarPensar && r.status === 400 && /think/i.test(d?.error?.message || '')) {
+        geminiSinPensar.add(m);
+        r = await pedir(false);
+        d = await r.json().catch(() => ({}));
+      }
       if (!r.ok) throw new Error(`IA (${r.status}): ${d?.error?.message || 'error'}`);
-      return (d.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('');
+      // Fuera las partes de "pensamiento": solo interesa el JSON final
+      const texto = (d.candidates?.[0]?.content?.parts || []).filter((p) => !p.thought).map((p) => p.text || '').join('');
+      if (!texto && d.candidates?.[0]?.finishReason) throw new Error(`IA sin respuesta (${d.candidates[0].finishReason})`);
+      return texto;
     }
     r = await fetch('https://api.openai.com/v1/chat/completions', {
       method: 'POST', signal,
@@ -279,11 +298,27 @@ export function registerStop({ app, adminAuth, tkt, getFoto = () => null, cloudi
     if (!r.ok) throw new Error(`IA (${r.status}): ${d?.error?.message || 'error'}`);
     return d.choices?.[0]?.message?.content || '';
   }
+  // Lee el JSON de la IA. Si llega cortado o con basura, rescata los veredictos completos
+  // (los que falten se vuelven a pedir solos).
   function extraerJSON(texto) {
     const t = String(texto || '').replace(/```json|```/g, '');
     const a = t.indexOf('{'), b = t.lastIndexOf('}');
-    if (a === -1 || b <= a) throw new Error('La IA no ha devuelto JSON.');
-    return JSON.parse(t.slice(a, b + 1));
+    if (a !== -1 && b > a) { try { return JSON.parse(t.slice(a, b + 1)); } catch { /* se intenta rescatar */ } }
+    const inicio = t.indexOf('[', Math.max(0, t.indexOf('resultados')));
+    const items = [];
+    if (inicio !== -1) {
+      let prof = 0, enTexto = false, escape = false, desde = -1;
+      for (let i = inicio + 1; i < t.length; i++) {
+        const ch = t[i];
+        if (enTexto) { if (escape) escape = false; else if (ch === '\\') escape = true; else if (ch === '"') enTexto = false; continue; }
+        if (ch === '"') enTexto = true;
+        else if (ch === '{') { if (prof === 0) desde = i; prof++; }
+        else if (ch === '}') { prof--; if (prof === 0 && desde !== -1) { try { items.push(JSON.parse(t.slice(desde, i + 1))); } catch { /* este no */ } desde = -1; } }
+        else if (ch === ']' && prof === 0) break;
+      }
+    }
+    if (!items.length) throw new Error('La IA ha devuelto una respuesta que no se puede leer. Dale a reintentar.');
+    return { resultados: items };
   }
   async function conReintentos(fn, intentos = 3) {
     let ultimo;
@@ -308,7 +343,8 @@ Comprueba:
 Campo "entidad": identificador canónico corto en minúsculas de LO QUE NOMBRA la respuesta (p. ej. "lionel messi", "manchester united", "mono", "me he quedado dormido"). Dos respuestas que se refieren a lo mismo (Messi / Messi, Lionel / Leo Messi; Manchester United / Man United; Mono / Monos) DEBEN llevar exactamente la misma entidad. Cosas distintas, aunque se parezcan, llevan entidades distintas. Si se te dan "entidades ya usadas" para una categoría y ronda, reutiliza esa misma cadena cuando sea lo mismo.
 
 Devuelve SOLO un JSON con esta forma, un elemento por cada id recibido:
-{"resultados":[{"id":"...","normalizada":"respuesta bien escrita","correccion":"corrección ortográfica sugerida o cadena vacía","existe":true,"letraOk":true,"categoriaOk":true,"estado":"correcta|incorrecta|dudosa","inventada":false,"creativa":false,"entidad":"...","confianza":0.0,"explicacion":"máx. 15 palabras, en español"}]}
+{"resultados":[{"id":"...","estado":"correcta|incorrecta|dudosa","entidad":"...","correccion":"","letraOk":true,"inventada":false,"creativa":false,"confianza":0.9,"explicacion":"máx. 10 palabras"}]}
+"correccion": cómo se escribe bien SOLO si tenía faltas; si estaba bien, cadena vacía. Sé breve: nada de texto fuera del JSON.
 "inventada" = true solo si parece una palabra que no existe. "creativa" = true si es especialmente ingeniosa o graciosa y válida. "confianza" entre 0 y 1.`;
 
   function criteriosDeLote(items) {
@@ -455,6 +491,7 @@ Devuelve SOLO un JSON con esta forma, un elemento por cada id recibido:
       rondasJugadas: sala.rondas.filter((r) => r.fin).length,
       totalRondas: sala.config.rondas,
       ia: !!proveedorIA(),
+      modoCorreccion: sala.modoCorreccion || null,
       resultadosVersion: sala.resultadosVersion,
       pendientes: pendientes(sala).length
     };
@@ -541,10 +578,9 @@ Devuelve SOLO un JSON con esta forma, un elemento por cada id recibido:
     r.stopPor = stopPor || null;
     r.porVoto = !!porVoto;
     if (sala.rondas.length >= sala.config.rondas) {
-      sala.fase = 'corrigiendo';
-      prepararCorreccion(sala);
+      // Partida terminada: el anfitrión elige si corrige la IA o los jugadores
+      sala.fase = 'eleccion';
       tocar(sala, true);
-      setTimeout(() => corregir(sala), 800);
     } else {
       sala.fase = 'pausa';
       tocar(sala, true);
@@ -614,6 +650,7 @@ Devuelve SOLO un JSON con esta forma, un elemento por cada id recibido:
     try {
       // 1) Sin IA: vacías, letra inicial y caché
       const pend = [];
+      const vistos = new Map();
       for (const r of sala.rondas) for (const cat of r.cats) for (const p of r.participantes) {
         const id = evId(r.n, cat, p);
         if (sala.evals[id]) continue;
@@ -630,7 +667,12 @@ Devuelve SOLO un JSON con esta forma, un elemento por cada id recibido:
           c.deCache++;
           continue;
         }
-        pend.push({ id, ronda: r.n, categoria: cat, letra: r.letra, respuesta: texto });
+        // Respuestas iguales en la misma ronda y categoría (Madrid / madrid / Madríd) se preguntan UNA vez
+        const igual = `${r.n}|${cat}|${slug(texto)}`;
+        if (vistos.has(igual)) { vistos.get(igual).copias.push({ id, texto }); continue; }
+        const it = { id, ronda: r.n, categoria: cat, letra: r.letra, respuesta: texto, copias: [] };
+        vistos.set(igual, it);
+        pend.push(it);
       }
       actualizarProgreso(sala);
       emitir(sala);
@@ -734,11 +776,14 @@ Devuelve SOLO un JSON con esta forma, un elemento por cada id recibido:
       if (v.letraOk === false && v.estado === 'correcta') { v.estado = 'incorrecta'; v.explicacion = v.explicacion || `Bien escrita no empieza por la ${it.letra}.`; }
       if (!v.entidad) v.entidad = slug(v.normalizada || it.respuesta);
       aplicarEval(sala, it.id, { texto: it.respuesta, fuente: 'ia', ...v });
+      for (const c of it.copias || []) aplicarEval(sala, c.id, { texto: c.texto, fuente: 'ia', ...v });
       if (v.estado !== 'dudosa' && v.confianza >= 0.85) guardarCache(it.categoria, it.respuesta, v);
     }
     if (faltan.length) {
       if (intentoExtra) return corregirLote(sala, faltan, false);
-      for (const it of faltan) aplicarEval(sala, it.id, { texto: it.respuesta, estado: 'dudosa', fuente: 'ia', entidad: slug(it.respuesta), confianza: 0, explicacion: 'El árbitro no devolvió veredicto.' });
+      for (const it of faltan) {
+        for (const x of [{ id: it.id, texto: it.respuesta }, ...(it.copias || [])]) aplicarEval(sala, x.id, { texto: x.texto, estado: 'dudosa', fuente: 'ia', entidad: slug(it.respuesta), confianza: 0, explicacion: 'El árbitro no devolvió veredicto.' });
+      }
     }
   }
 
@@ -776,6 +821,27 @@ Devuelve SOLO un JSON con esta forma, un elemento por cada id recibido:
       aplicarEval(sala, e.id, { texto: e.texto, fuente: 'ia+wikipedia', ...v });
       if (v.confianza >= 0.9) guardarCache(e.cat, e.texto, v);
     }
+  }
+
+  // ---------- Corrección entre jugadores (sin IA) ----------
+  // Las reglas objetivas se aplican solas (vacías y letra inicial). Todo lo demás vale de
+  // entrada; si alguien cree que una respuesta no vale, la reclama y se vota.
+  function claveManual(texto) {
+    return slug(texto).split(' ').map((w) => (w.length > 4 && w.endsWith('es') ? w.slice(0, -2) : (w.length > 3 && w.endsWith('s') ? w.slice(0, -1) : w))).join(' ');
+  }
+  function corregirManual(sala) {
+    sala.modoCorreccion = 'manual';
+    for (const r of sala.rondas) for (const cat of r.cats) for (const p of r.participantes) {
+      const id = evId(r.n, cat, p);
+      const texto = String(r.respuestas[p]?.[cat] || '').trim();
+      if (!texto) aplicarEval(sala, id, { texto: '', estado: 'vacia', fuente: 'reglas', explicacion: 'Sin respuesta.' });
+      else if (letraInicial(texto) !== r.letra) aplicarEval(sala, id, { texto, estado: 'incorrecta', fuente: 'reglas', letraOk: false, explicacion: `No empieza por la ${r.letra}.`, entidad: slug(texto) });
+      else aplicarEval(sala, id, { texto, estado: 'correcta', fuente: 'manual', entidad: claveManual(texto), explicacion: 'Vale mientras nadie la reclame.' });
+    }
+    puntuar(sala);
+    sala.fase = 'resultados';
+    sala.resultadosVersion++;
+    tocar(sala, true);
   }
 
   // ---------- Puntuación (la decide SIEMPRE el servidor) ----------
@@ -848,7 +914,7 @@ Devuelve SOLO un JSON con esta forma, un elemento por cada id recibido:
       sala.resultadosVersion++;
       tocar(sala, true);
     };
-    if (!sala.config.resolucion.ia || !proveedorIA()) return pasarAVoto();
+    if (sala.modoCorreccion === 'manual' || !sala.config.resolucion.ia || !proveedorIA()) return pasarAVoto();
     try {
       const fuente = await wiki(ev.texto);
       const entrada = [{ id: 'x', categoria: CAT[ev.cat].nombre, letra: r.letra, respuesta: ev.texto, veredictoAnterior: ev.estado, explicacionAnterior: ev.explicacion || '', motivoReclamacion: rec.motivo || '', wikipedia: fuente || '(sin resultados)' }];
@@ -1172,6 +1238,30 @@ Devuelve SOLO un JSON con esta forma, un elemento por cada id recibido:
     res.json({ ok: true });
   }));
 
+  // El anfitrión elige quién corrige: 'ia' o 'manual'. Si la IA falla, también se puede pasar a manual.
+  app.post(`${base}/modo-correccion`, handler((req, res) => {
+    const c = enSala(req, res); if (!c) return;
+    const { sala, yo } = c;
+    const modo = req.body?.modo === 'manual' ? 'manual' : 'ia';
+    const errorIA = sala.fase === 'corrigiendo' && sala.correccion?.estado === 'error' && !corrigiendo.has(sala.code);
+    if (sala.fase !== 'eleccion' && !(errorIA && modo === 'manual')) return err(res, 409, 'Ahora no se puede elegir cómo corregir.');
+    const hostOnline = online(sala, sala.host) && activos(sala).some((j) => j.id === sala.host);
+    if (sala.host !== yo.id && hostOnline) return err(res, 403, 'Lo elige el anfitrión.');
+    if (sala.host !== yo.id) sala.host = yo.id;
+    if (modo === 'manual') {
+      sala.evals = {}; // por si la IA dejó algo a medias: se empieza limpio
+      corregirManual(sala);
+      return res.json({ ok: true });
+    }
+    if (!proveedorIA()) return err(res, 409, 'La IA no está configurada en el servidor. Corregid vosotros.');
+    sala.modoCorreccion = 'ia';
+    sala.fase = 'corrigiendo';
+    prepararCorreccion(sala);
+    tocar(sala, true);
+    res.json({ ok: true });
+    corregir(sala);
+  }));
+
   app.post(`${base}/reintentar`, handler((req, res) => {
     const c = enSala(req, res); if (!c) return;
     const { sala } = c;
@@ -1252,7 +1342,7 @@ Devuelve SOLO un JSON con esta forma, un elemento por cada id recibido:
     if (sala.host !== yo.id && online(sala, sala.host)) return err(res, 403, 'La revancha la lanza el anfitrión.');
     Object.assign(sala, {
       partidaId: crypto.randomUUID(), host: yo.id, fase: 'sala', letrasUsadas: [], categoriasFijas: null, rondas: [],
-      correccion: null, evals: {}, resultadosVersion: 0, final: null, statsAplicadas: false
+      correccion: null, evals: {}, resultadosVersion: 0, final: null, statsAplicadas: false, modoCorreccion: null
     });
     sala.jugadores = activos(sala).map((j) => ({ ...j, listo: j.id === yo.id }));
     tocar(sala, true);
