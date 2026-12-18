@@ -13,6 +13,22 @@
   <link rel="stylesheet" href="styles.css?v=24">
   <link rel="stylesheet" href="noche.css?v=5">
   <script src="tema.js?v=2"></script>
+  <style>
+    .tiles .tile:disabled { opacity: .45; cursor: not-allowed; filter: grayscale(.6); }
+    /* Ranking en móvil: cabe entero sin desplazar y el ✏️ va al lado del nombre */
+    .ranking-table .rk-edit-inline { display: none; }
+    @media (max-width: 600px) {
+      .ranking-table { min-width: 0; }
+      .ranking-table th, .ranking-table td { padding: 9px 3px; font-size: 14px; }
+      .ranking-table thead th { font-size: 12px; }
+      .ranking-table .rk-pos { width: 26px; font-size: 15px; }
+      .ranking-table .rk-name { text-align: left; padding-left: 4px; white-space: normal; overflow-wrap: anywhere; line-height: 1.5; }
+      .ranking-table .rk-name a { margin-right: 2px; }
+      #rankingTabla .rk-edit, #rankingTabla thead th:last-child { display: none; }
+      .ranking-table .rk-edit-inline { display: inline-block; vertical-align: middle; padding: 1px 5px; font-size: 13px; box-shadow: 2px 2px 0 var(--black); border-width: 2px; margin: 2px 0 2px 2px; }
+      .ranking-scroll { box-shadow: 6px 6px 0 var(--red); }
+    }
+  </style>
 </head>
 <body>
 
@@ -47,6 +63,7 @@
     <label class="field">
       <span>Tu nombre</span>
       <input id="name" type="text" maxlength="30" list="nombres" autocomplete="off" placeholder="Escribe tu nombre">
+      <small class="periodo-info" id="nameAviso" hidden></small>
       <datalist id="nombres"></datalist>
     </label>
 
@@ -170,7 +187,7 @@
     </div>
 
     <div class="ranking-scroll">
-      <table class="ranking-table">
+      <table class="ranking-table" id="rankingTabla">
         <thead>
           <tr>
             <th></th>

@@ -51,8 +51,24 @@ async function cargarYo() {
   if (aviso) {
     aviso.hidden = IS_ADMIN;
     aviso.innerHTML = yo
-      ? `✏️ Solo puedes editar tus cantidades (<b>${escapeHtml(yo.name)}</b>).`
-      : '🔒 Para editar tus cantidades, elige quién eres en <a href="tkt365.html">TKT365</a> (una vez por dispositivo).';
+      ? `✏️ Solo puedes tocar lo tuyo (<b>${escapeHtml(yo.name)}</b>).`
+      : '🔒 Para apuntar o editar, elige quién eres en <a href="tkt365.html">TKT365</a> (una vez por dispositivo).';
+  }
+  // Fuera del modo admin, el nombre es siempre el tuyo y no se puede cambiar
+  if (!IS_ADMIN) {
+    const input = $('name');
+    const nAviso = $('nameAviso');
+    input.readOnly = true;
+    if (yo) {
+      input.value = yo.name;
+      store.set('trake-name', yo.name);
+      if (nAviso) { nAviso.hidden = false; nAviso.textContent = '🔒 Solo puedes apuntar lo tuyo.'; }
+    } else {
+      input.value = '';
+      input.placeholder = 'Primero elige quién eres en TKT365';
+      if (nAviso) { nAviso.hidden = false; nAviso.innerHTML = '🔒 Sin nombre no se puede apuntar. <a href="tkt365.html">Elige quién eres en TKT365</a>.'; }
+    }
+    document.querySelectorAll('.tiles .tile').forEach((b) => { b.disabled = !yo; });
   }
   pintarRanking();
 }
@@ -164,7 +180,7 @@ function pintarRanking() {
   tbody.innerHTML = people.map((p, i) => `
     <tr>
       <td class="rk-pos">${medallas[i] || (i + 1)}</td>
-      <td class="rk-name"><a href="perfil.html?name=${encodeURIComponent(p.name)}" title="Ver perfil de ${escapeHtml(p.name)}">${escapeHtml(p.name)}</a></td>
+      <td class="rk-name"><a href="perfil.html?name=${encodeURIComponent(p.name)}" title="Ver perfil de ${escapeHtml(p.name)}">${escapeHtml(p.name)}</a> ${IS_ADMIN || esMio(p.name) ? `<button class="rk-edit-btn rk-edit-inline" type="button" data-editar="${escapeHtml(p.name)}" aria-label="Editar cantidades de ${escapeHtml(p.name)}">✏️</button>` : ''} ${IS_ADMIN ? `<button class="rk-edit-btn rk-edit-inline" type="button" data-borrar="${escapeHtml(p.name)}" aria-label="Borrar a ${escapeHtml(p.name)} del ranking">🗑️</button>` : ''}</td>
       <td>${p.cervezas}</td>
       <td>${p.cubatas}</td>
       <td>${p.chupitos}</td>
@@ -225,7 +241,11 @@ async function cargar() {
 }
 
 async function registrar(tipo) {
-  const name = nombreActual();
+  if (!IS_ADMIN && !yo) {
+    decirEstado('Primero elige quién eres en TKT365 🔒', 'err');
+    return;
+  }
+  const name = IS_ADMIN ? nombreActual() : yo.name;
   if (!name) {
     decirEstado('Escribe tu nombre primero 👆', 'err');
     $('name').focus();
@@ -248,6 +268,7 @@ async function registrar(tipo) {
       fd.append('cantidad', String(cantidad));
       fd.append('periodo', periodo);
       fd.append('token', TOKEN);
+      if (IS_ADMIN) fd.append('admin', '1');
       fd.append('foto', fotoElegida, 'foto.jpg');
       opts = { method: 'POST', body: fd };
       decirEstado('Subiendo foto…');
@@ -255,7 +276,7 @@ async function registrar(tipo) {
       opts = {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name, tipo, cantidad, periodo, token: TOKEN })
+        body: JSON.stringify({ name, tipo, cantidad, periodo, token: TOKEN, admin: IS_ADMIN })
       };
     }
     const res = await fetch('/api/traketimetro/add', opts);
@@ -287,7 +308,7 @@ async function deshacer() {
     const res = await fetch('/api/traketimetro/undo', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, tipo, cantidad, periodo, token: TOKEN })
+      body: JSON.stringify({ name, tipo, cantidad, periodo, token: TOKEN, admin: IS_ADMIN })
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || 'No se ha podido deshacer.');
@@ -639,8 +660,10 @@ Object.keys(TIPOS).forEach((tipo) => {
 
 $('undo').addEventListener('click', deshacer);
 
+// Solo el admin escribe nombres a mano; los demás usan el suyo (lo pone cargarYo)
 const nombreGuardado = store.get('trake-name');
-if (nombreGuardado) $('name').value = nombreGuardado;
+if (nombreGuardado && IS_ADMIN) $('name').value = nombreGuardado;
+if (!IS_ADMIN) document.querySelectorAll('.tiles .tile').forEach((b) => { b.disabled = true; });
 
 cargar();
 cargarYo();
