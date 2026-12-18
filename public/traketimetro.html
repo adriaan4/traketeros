@@ -15,6 +15,7 @@
   <script src="tema.js?v=2"></script>
   <style>
     .tiles .tile:disabled { opacity: .45; cursor: not-allowed; filter: grayscale(.6); }
+    .cant-aviso { display: block; margin-top: 6px; font-weight: 800; font-size: 13px; }
     /* Ranking en móvil: cabe entero sin desplazar y el ✏️ va al lado del nombre */
     .ranking-table .rk-edit-inline { display: none; }
     @media (max-width: 600px) {
@@ -70,6 +71,7 @@
     <label class="field">
       <span>Cantidad a añadir</span>
       <input id="cantidad" type="number" inputmode="numeric" min="1" max="24" step="1" value="1">
+      <small class="cant-aviso">⚠️ No apuntes de 1 en 1: pon aquí la cantidad que te has tomado y toca una sola vez.</small>
     </label>
 
     <div class="field foto-field">
@@ -295,6 +297,6 @@
   TRAKETEROS ❤️ · Aquí venimos a disfrutar · 2026
 </footer>
 
-<script src="traketimetro.js?v=10"></script>
+<script src="traketimetro.js?v=12"></script>
 </body>
 </html>
