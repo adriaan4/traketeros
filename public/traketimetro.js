@@ -61,6 +61,7 @@ async function cargarYo() {
     const input = $('name');
     const nAviso = $('nameAviso');
     input.readOnly = true;
+    input.removeAttribute('list'); // sin desplegable de nombres: el tuyo es fijo
     if (yo) {
       input.value = yo.name;
       store.set('trake-name', yo.name);
