@@ -1374,7 +1374,7 @@ async function trakeGuardarFoto(buffer) {
 }
 
 // Sumar una o varias consumiciones de golpe (con foto opcional)
-app.post('/api/traketimetro/add', trakeAddUpload, async (req, res) => {
+app.post('/api/traketimetro/add', trakeAddUpload, trakeSoloDuenoOAdmin, async (req, res) => {
   const ts = Date.now(); // momento exacto del apunte
   const v = trakeValidate(req, res);
   if (!v) return;
@@ -1406,8 +1406,6 @@ app.post('/api/traketimetro/add', trakeAddUpload, async (req, res) => {
     cantidad: v.cantidad,
     ts
   };
-  const por = trakeTokenHash(req.body?.token);
-  if (por) entrada.por = por; // huella del dispositivo que apunta (para poder deshacer lo suyo)
   if (foto) entrada.foto = foto;
   trakeData.log.push(entrada);
   if (trakeData.log.length > TRAKE_LOG_MAX) trakeData.log.splice(0, trakeData.log.length - TRAKE_LOG_MAX);
@@ -1437,21 +1435,11 @@ app.get('/api/traketimetro/foto/:id', (req, res) => {
 });
 
 // Deshacer la última pulsación (por si te equivocas de nombre o de cuadro)
-app.post('/api/traketimetro/undo', (req, res) => {
+app.post('/api/traketimetro/undo', trakeSoloDuenoOAdmin, (req, res) => {
   const v = trakeValidate(req, res);
   if (!v) return;
 
   const key = v.name.toLowerCase();
-  // Un nombre con dueño solo lo deshace su dueño o el dispositivo que hizo ese apunte
-  if (trakeNombreAsociado(key) && trakeDuenoDe(req.body?.token) !== key) {
-    const h = trakeTokenHash(req.body?.token);
-    let ultimo = null;
-    for (let i = trakeData.log.length - 1; i >= 0; i--) {
-      const l = trakeData.log[i];
-      if (String(l.name).toLowerCase() === key && l.tipo === v.tipo && l.cantidad === v.cantidad) { ultimo = l; break; }
-    }
-    if (!h || !ultimo || ultimo.por !== h) return res.status(403).json({ error: 'Solo puede quitar cantidades de este nombre su dueño. 🔒' });
-  }
   let cambio = false;
   for (const bucket of trakeBucketsActivos(false)) {
     if (bucket[key]) {
@@ -1475,16 +1463,12 @@ app.post('/api/traketimetro/undo', (req, res) => {
   res.json(trakeRespuesta(periodoDe(req)));
 });
 
-// ---------- Cada uno edita lo suyo ----------
-// Identidad: la misma de TKT365 (token del dispositivo -> nombre). Si un nombre tiene
-// dispositivo asociado, sus cantidades solo las puede corregir su dueño (o el admin).
+// ---------- Cada uno toca solo lo suyo ----------
+// Identidad: la misma de TKT365 (token del dispositivo -> nombre). Apuntar, deshacer y
+// corregir solo se puede con tu propio nombre; el admin puede con todos.
 function trakeDuenoDe(token) {
   try { return tkt365Api?.juegos?.duenoDe(token) || null; } catch { return null; }
 }
-function trakeNombreAsociado(key) {
-  try { return (tkt365Api?.juegos?.usuarios() || []).some((u) => u.id === key && u.taken); } catch { return false; }
-}
-const trakeTokenHash = (token) => (token ? crypto.createHash('sha256').update(String(token)).digest('hex').slice(0, 16) : '');
 
 // ¿Quién soy en este dispositivo? (para enseñar el ✏️ solo en tu fila)
 app.get('/api/traketimetro/yo', async (req, res) => {
@@ -1494,17 +1478,22 @@ app.get('/api/traketimetro/yo', async (req, res) => {
   res.json({ yo: id ? { id, name: tkt365Api.juegos.nombreDe(id) || id } : null });
 });
 
-// Si eres el dueño del nombre, pasas; si no, hace falta ser admin (usuario y clave)
+// Apuntar, deshacer y editar: SOLO tu propio nombre (el de TKT365 en este dispositivo).
+// Sin nombre elegido no se puede tocar nada. El admin (usuario y clave) puede con todos.
 function trakeSoloDuenoOAdmin(req, res, next) {
   const key = String(req.body?.name || '').trim().slice(0, 30).toLowerCase();
   const yo = trakeDuenoDe(req.body?.token);
-  if (key && yo === key) return next();
-  // Desde la página normal no se pide la clave de admin: se explica y listo
-  if (!req.body?.admin && !req.get('authorization')) {
+  if (key && yo === key) {
+    req.body.name = tkt365Api.juegos.nombreDe(yo) || req.body.name; // siempre con el nombre bien escrito
+    return next();
+  }
+  // Solo se mira la clave de admin si la petición viene del modo admin (?admin=1).
+  // Así, aunque el navegador tenga guardada la clave, la página normal no edita a nadie más.
+  if (!req.body?.admin) {
     return res.status(403).json({
-      error: trakeNombreAsociado(key)
-        ? 'Solo puede editar estas cantidades su dueño. 🔒'
-        : 'Para editar tus cantidades, primero elige quién eres en TKT365 (una vez por dispositivo).'
+      error: yo
+        ? `Solo puedes tocar lo tuyo (${tkt365Api.juegos.nombreDe(yo) || yo}). 🔒`
+        : 'Primero elige quién eres en TKT365 (una vez por dispositivo). Sin nombre no se puede apuntar ni editar. 🔒'
     });
   }
   return adminAuth(req, res, next);
