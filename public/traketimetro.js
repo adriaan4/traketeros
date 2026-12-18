@@ -26,6 +26,37 @@ const store = {
   set(k, v) { try { localStorage.setItem(k, v); } catch { /* sin almacenamiento: no pasa nada */ } }
 };
 
+// Identidad del dispositivo: la misma de TKT365 ("tkt-token"). Cada uno solo edita lo suyo.
+function tokenDispositivo() {
+  let t = store.get('tkt-token');
+  if (!/^[a-f0-9]{32}$/.test(t)) {
+    const b = new Uint8Array(16);
+    crypto.getRandomValues(b);
+    t = [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
+    store.set('tkt-token', t);
+  }
+  return t;
+}
+const TOKEN = tokenDispositivo();
+let yo = null; // { id, name } si este dispositivo tiene nombre asociado
+const esMio = (name) => Boolean(yo && String(name).trim().toLowerCase() === yo.id);
+
+async function cargarYo() {
+  try {
+    const res = await fetch('/api/traketimetro/yo?token=' + encodeURIComponent(TOKEN), { cache: 'no-store' });
+    const d = await res.json();
+    yo = d.yo || null;
+  } catch { yo = null; }
+  const aviso = $('editarAviso');
+  if (aviso) {
+    aviso.hidden = IS_ADMIN;
+    aviso.innerHTML = yo
+      ? `✏️ Solo puedes editar tus cantidades (<b>${escapeHtml(yo.name)}</b>).`
+      : '🔒 Para editar tus cantidades, elige quién eres en <a href="tkt365.html">TKT365</a> (una vez por dispositivo).';
+  }
+  pintarRanking();
+}
+
 let lastAction = null; // { name, tipo } — para poder deshacer
 let people = [];
 let totales = [];
@@ -141,7 +172,7 @@ function pintarRanking() {
       ${cigarrosActivos() ? `<td>${p.cigarros || 0}</td>` : ''}
       <td class="rk-total">${Number(p.puntos).toLocaleString('es-ES')}</td>
       <td class="rk-edit">
-        <button class="rk-edit-btn" type="button" data-editar="${escapeHtml(p.name)}" aria-label="Editar cantidades de ${escapeHtml(p.name)}">✏️</button>
+        ${IS_ADMIN || esMio(p.name) ? `<button class="rk-edit-btn" type="button" data-editar="${escapeHtml(p.name)}" aria-label="Editar cantidades de ${escapeHtml(p.name)}">✏️</button>` : ''}
         ${IS_ADMIN ? `<button class="rk-edit-btn" type="button" data-borrar="${escapeHtml(p.name)}" aria-label="Borrar a ${escapeHtml(p.name)} del ranking">🗑️</button>` : ''}
       </td>
     </tr>
@@ -216,6 +247,7 @@ async function registrar(tipo) {
       fd.append('tipo', tipo);
       fd.append('cantidad', String(cantidad));
       fd.append('periodo', periodo);
+      fd.append('token', TOKEN);
       fd.append('foto', fotoElegida, 'foto.jpg');
       opts = { method: 'POST', body: fd };
       decirEstado('Subiendo foto…');
@@ -223,7 +255,7 @@ async function registrar(tipo) {
       opts = {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name, tipo, cantidad, periodo })
+        body: JSON.stringify({ name, tipo, cantidad, periodo, token: TOKEN })
       };
     }
     const res = await fetch('/api/traketimetro/add', opts);
@@ -255,7 +287,7 @@ async function deshacer() {
     const res = await fetch('/api/traketimetro/undo', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, tipo, cantidad, periodo })
+      body: JSON.stringify({ name, tipo, cantidad, periodo, token: TOKEN })
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || 'No se ha podido deshacer.');
@@ -445,6 +477,8 @@ $('editSave').addEventListener('click', async () => {
   const body = {
     name: editando,
     periodo,
+    token: TOKEN,
+    admin: IS_ADMIN,
     cervezas: numeroEditor('editCervezas'),
     cubatas: numeroEditor('editCubatas'),
     chupitos: numeroEditor('editChupitos'),
@@ -609,6 +643,7 @@ const nombreGuardado = store.get('trake-name');
 if (nombreGuardado) $('name').value = nombreGuardado;
 
 cargar();
+cargarYo();
 conectarDirecto();
 
 // Por si el móvil estaba dormido al cambiar de mes: al volver, se refresca solo

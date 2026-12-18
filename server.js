@@ -1406,6 +1406,8 @@ app.post('/api/traketimetro/add', trakeAddUpload, async (req, res) => {
     cantidad: v.cantidad,
     ts
   };
+  const por = trakeTokenHash(req.body?.token);
+  if (por) entrada.por = por; // huella del dispositivo que apunta (para poder deshacer lo suyo)
   if (foto) entrada.foto = foto;
   trakeData.log.push(entrada);
   if (trakeData.log.length > TRAKE_LOG_MAX) trakeData.log.splice(0, trakeData.log.length - TRAKE_LOG_MAX);
@@ -1440,6 +1442,16 @@ app.post('/api/traketimetro/undo', (req, res) => {
   if (!v) return;
 
   const key = v.name.toLowerCase();
+  // Un nombre con dueño solo lo deshace su dueño o el dispositivo que hizo ese apunte
+  if (trakeNombreAsociado(key) && trakeDuenoDe(req.body?.token) !== key) {
+    const h = trakeTokenHash(req.body?.token);
+    let ultimo = null;
+    for (let i = trakeData.log.length - 1; i >= 0; i--) {
+      const l = trakeData.log[i];
+      if (String(l.name).toLowerCase() === key && l.tipo === v.tipo && l.cantidad === v.cantidad) { ultimo = l; break; }
+    }
+    if (!h || !ultimo || ultimo.por !== h) return res.status(403).json({ error: 'Solo puede quitar cantidades de este nombre su dueño. 🔒' });
+  }
   let cambio = false;
   for (const bucket of trakeBucketsActivos(false)) {
     if (bucket[key]) {
@@ -1463,9 +1475,44 @@ app.post('/api/traketimetro/undo', (req, res) => {
   res.json(trakeRespuesta(periodoDe(req)));
 });
 
-// Corregir las cantidades de una persona a mano: SOLO el admin (usuario y
-// clave). Corrige el ranking que se esté viendo (mes o fecha).
-app.post('/api/traketimetro/set', adminAuth, (req, res) => {
+// ---------- Cada uno edita lo suyo ----------
+// Identidad: la misma de TKT365 (token del dispositivo -> nombre). Si un nombre tiene
+// dispositivo asociado, sus cantidades solo las puede corregir su dueño (o el admin).
+function trakeDuenoDe(token) {
+  try { return tkt365Api?.juegos?.duenoDe(token) || null; } catch { return null; }
+}
+function trakeNombreAsociado(key) {
+  try { return (tkt365Api?.juegos?.usuarios() || []).some((u) => u.id === key && u.taken); } catch { return false; }
+}
+const trakeTokenHash = (token) => (token ? crypto.createHash('sha256').update(String(token)).digest('hex').slice(0, 16) : '');
+
+// ¿Quién soy en este dispositivo? (para enseñar el ✏️ solo en tu fila)
+app.get('/api/traketimetro/yo', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  try { await tkt365Api?.juegos?.listo; } catch { /* sigue */ }
+  const id = trakeDuenoDe(req.query.token);
+  res.json({ yo: id ? { id, name: tkt365Api.juegos.nombreDe(id) || id } : null });
+});
+
+// Si eres el dueño del nombre, pasas; si no, hace falta ser admin (usuario y clave)
+function trakeSoloDuenoOAdmin(req, res, next) {
+  const key = String(req.body?.name || '').trim().slice(0, 30).toLowerCase();
+  const yo = trakeDuenoDe(req.body?.token);
+  if (key && yo === key) return next();
+  // Desde la página normal no se pide la clave de admin: se explica y listo
+  if (!req.body?.admin && !req.get('authorization')) {
+    return res.status(403).json({
+      error: trakeNombreAsociado(key)
+        ? 'Solo puede editar estas cantidades su dueño. 🔒'
+        : 'Para editar tus cantidades, primero elige quién eres en TKT365 (una vez por dispositivo).'
+    });
+  }
+  return adminAuth(req, res, next);
+}
+
+// Corregir las cantidades de una persona a mano: el DUEÑO de ese nombre (desde su
+// dispositivo) o el admin (usuario y clave). Corrige el ranking que se esté viendo (mes o fecha).
+app.post('/api/traketimetro/set', trakeSoloDuenoOAdmin, (req, res) => {
   const name = String(req.body?.name || '').trim().slice(0, 30);
   if (!name) return res.status(400).json({ error: 'Falta el nombre.' });
 
