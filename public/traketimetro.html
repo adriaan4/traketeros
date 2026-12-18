@@ -16,6 +16,11 @@
   <style>
     .tiles .tile:disabled { opacity: .45; cursor: not-allowed; filter: grayscale(.6); }
     .cant-aviso { display: block; margin-top: 6px; font-weight: 800; font-size: 13px; }
+    .quien-eres { display: grid; gap: 8px; margin: 0 0 18px; padding: 14px; border: 3px dashed var(--black); }
+    .quien-eres small { font-weight: 700; }
+    .quien-fila { display: grid; grid-template-columns: 1fr; gap: 8px; }
+    .quien-fila .btn { width: 100%; margin: 0; }
+    .quien-fila select, .quien-fila input { min-width: 0; padding: 10px; font: 800 16px Inter, sans-serif; border: 3px solid var(--black); background: var(--noche-surf, #fff); color: var(--black); }
     /* Ranking en móvil: cabe entero sin desplazar y el ✏️ va al lado del nombre */
     .ranking-table .rk-edit-inline { display: none; }
     @media (max-width: 600px) {
@@ -67,6 +72,21 @@
       <small class="periodo-info" id="nameAviso" hidden></small>
       <datalist id="nombres"></datalist>
     </label>
+
+    <div class="quien-eres" id="quienEres" hidden>
+      <b>👤 ¿Quién eres?</b>
+      <small>Se elige una vez en este móvil y vale también para TKT365 y los juegos. Si te equivocas, el admin te lo libera.</small>
+      <div class="quien-fila">
+        <select id="quienLista"><option value="">Elige tu nombre…</option></select>
+        <button class="btn" id="quienSoy" type="button">✅ Soy yo</button>
+      </div>
+      <small>¿No sales en la lista?</small>
+      <div class="quien-fila">
+        <input id="quienNuevo" type="text" maxlength="30" autocomplete="off" placeholder="Escribe tu nombre">
+        <button class="btn" id="quienCrear" type="button">➕ Soy nuevo</button>
+      </div>
+      <p class="msg" id="quienMsg" role="status" aria-live="polite"></p>
+    </div>
 
     <label class="field">
       <span>Cantidad a añadir</span>
@@ -297,6 +317,6 @@
   TRAKETEROS ❤️ · Aquí venimos a disfrutar · 2026
 </footer>
 
-<script src="traketimetro.js?v=12"></script>
+<script src="traketimetro.js?v=13"></script>
 </body>
 </html>
