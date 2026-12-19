@@ -40,6 +40,7 @@ function tokenDispositivo() {
 const TOKEN = tokenDispositivo();
 let yo = null; // { id, name } si este dispositivo tiene nombre asociado
 let libres = []; // nombres sin dueño (para elegir aquí si aún no tienes)
+let ocupados = []; // nombres ya elegidos (se enseñan, pero no se pueden coger)
 const esMio = (name) => Boolean(yo && String(name).trim().toLowerCase() === yo.id);
 
 async function cargarYo() {
@@ -48,6 +49,7 @@ async function cargarYo() {
     const d = await res.json();
     yo = d.yo || null;
     libres = d.libres || [];
+    ocupados = d.ocupados || [];
   } catch { yo = null; }
   const aviso = $('editarAviso');
   if (aviso) {
@@ -67,10 +69,12 @@ async function cargarYo() {
       store.set('trake-name', yo.name);
       if (nAviso) { nAviso.hidden = false; nAviso.textContent = '🔒 Solo puedes apuntar lo tuyo.'; }
       $('quienEres').hidden = true;
+      $('vincularCaja').hidden = false;
     } else {
       input.value = '';
       input.placeholder = 'Primero elige quién eres 👇';
       if (nAviso) { nAviso.hidden = false; nAviso.textContent = '🔒 Sin nombre no se puede apuntar. Elige quién eres justo aquí debajo 👇'; }
+      $('vincularCaja').hidden = true;
     }
     pintarQuienEres();
     document.querySelectorAll('.tiles .tile').forEach((b) => { b.disabled = !yo; });
@@ -86,7 +90,9 @@ function pintarQuienEres() {
   if (caja.hidden) return;
   const sel = $('quienLista');
   const previo = sel.value;
-  sel.innerHTML = '<option value="">Elige tu nombre…</option>' + libres.map((u) => `<option value="${escapeHtml(u.id)}">${escapeHtml(u.name)}</option>`).join('');
+  const todos = [...libres.map((u) => ({ ...u, libre: true })), ...ocupados.map((u) => ({ ...u, libre: false }))]
+    .sort((a, b) => a.name.localeCompare(b.name, 'es'));
+  sel.innerHTML = '<option value="">Elige tu nombre…</option>' + todos.map((u) => `<option value="${escapeHtml(u.id)}" ${u.libre ? '' : 'disabled'}>${escapeHtml(u.name)}${u.libre ? '' : ' (ya elegido: usa el código 🔗)'}</option>`).join('');
   if (previo) sel.value = previo;
 }
 function msgQuien(t, kind) { const el = $('quienMsg'); el.textContent = t || ''; el.className = 'msg' + (kind ? ' ' + kind : ''); }
@@ -110,11 +116,35 @@ $('quienSoy').addEventListener('click', () => {
   const u = libres.find((x) => x.id === id);
   elegirNombre('/api/tkt365/claim', { user: id }, u ? u.name : id);
 });
+$('quienVincular').addEventListener('click', async () => {
+  const codigo = $('quienCodigo').value.replace(/\D/g, '');
+  if (codigo.length !== 6) return msgQuien('El código tiene 6 cifras.', 'err');
+  try {
+    const res = await fetch('/api/tkt365/vincular', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: TOKEN, codigo }) });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(d.error || 'No se ha podido vincular.');
+    msgQuien('', '');
+    await cargarYo();
+    decirEstado(`¡Hola, ${d.name}! Ya puedes apuntar 🍻`, 'ok');
+  } catch (e) { msgQuien(e.message, 'err'); }
+});
+$('vincularPedir').addEventListener('click', async () => {
+  const caja = $('vincularCodigo');
+  try {
+    const res = await fetch('/api/tkt365/vincular/codigo', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: TOKEN }) });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(d.error || 'No se ha podido.');
+    caja.innerHTML = `Tu código:<b>${escapeHtml(d.codigo)}</b>Abre el Traketímetro en el otro móvil o navegador y mételo en "¿Quién eres?". Vale ${d.minutos} minutos.`;
+    caja.hidden = false;
+  } catch (e) { caja.textContent = e.message; caja.hidden = false; }
+});
 $('quienCrear').addEventListener('click', () => {
   const n = $('quienNuevo').value.trim();
   if (n.length < 2) return msgQuien('Escribe tu nombre (mínimo 2 letras).', 'err');
   const ya = libres.find((x) => x.id === n.toLowerCase());
   if (ya) return msgQuien(`${ya.name} ya está en la lista: elígelo arriba.`, 'err');
+  const cogido = ocupados.find((x) => x.id === n.toLowerCase());
+  if (cogido) return msgQuien(`${cogido.name} ya está elegido. Si eres tú, usa el código 🔗 desde tu otro móvil o pídele al admin que te lo libere.`, 'err');
   elegirNombre('/api/tkt365/join', { name: n }, n);
 });
 
