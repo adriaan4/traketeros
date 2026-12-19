@@ -1477,13 +1477,9 @@ app.get('/api/traketimetro/yo', async (req, res) => {
   const id = trakeDuenoDe(req.query.token);
   if (id) return res.json({ yo: { id, name: tkt365Api.juegos.nombreDe(id) || id } });
   // Sin nombre: se mandan los libres para poder elegir aquí mismo (es la misma elección que en TKT365)
-  let libres = [], ocupados = [];
-  try {
-    const us = tkt365Api.juegos.usuarios();
-    libres = us.filter((u) => !u.taken).map((u) => ({ id: u.id, name: u.name }));
-    ocupados = us.filter((u) => u.taken).map((u) => ({ id: u.id, name: u.name }));
-  } catch { /* sin lista */ }
-  res.json({ yo: null, libres, ocupados });
+  let libres = [];
+  try { libres = tkt365Api.juegos.usuarios().filter((u) => !u.taken).map((u) => ({ id: u.id, name: u.name })); } catch { /* sin lista */ }
+  res.json({ yo: null, libres });
 });
 
 // Apuntar, deshacer y editar: SOLO tu propio nombre (el de TKT365 en este dispositivo).
