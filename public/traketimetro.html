@@ -112,6 +112,10 @@
         <span class="tile-emoji">🍺</span>
         <span>Cerveza</span>
       </button>
+      <button class="tile" id="tile-jarras" type="button">
+        <span class="tile-emoji">🍻</span>
+        <span>Jarra</span>
+      </button>
       <button class="tile" id="tile-cubatas" type="button">
         <span class="tile-emoji">🍹</span>
         <span>Cubata</span>
@@ -124,7 +128,11 @@
         <span class="tile-emoji">🌿</span>
         <span>Porro</span>
       </button>
-      <button class="tile" id="tile-cigarros" type="button" data-cigarros style="display:none;grid-column:1 / -1">
+      <button class="tile" id="tile-botellas" type="button" data-botellas style="display:none">
+        <span class="tile-emoji">🍾</span>
+        <span>Botella de mezcla</span>
+      </button>
+      <button class="tile" id="tile-cigarros" type="button" data-cigarros style="display:none">
         <span class="tile-emoji">🚬</span>
         <span>Cigarro</span>
       </button>
@@ -184,6 +192,27 @@
     </label>
     <button class="btn submit" id="cigarrosSave" type="button">Guardar cigarros</button>
     <p class="msg" id="cigarrosMsg" role="status" aria-live="polite"></p>
+
+    <h3 class="admin-sub">🍾 Botella de mezcla (Fiestas del Pilar)</h3>
+    <p class="hint" id="botellasEstado"></p>
+    <label class="field">
+      <span>Modo</span>
+      <select id="botellasModo">
+        <option value="auto">Automático (solo entre estas fechas)</option>
+        <option value="on">Activada ya</option>
+        <option value="off">Desactivada</option>
+      </select>
+    </label>
+    <label class="field">
+      <span>Desde</span>
+      <input id="botellasDesde" type="date">
+    </label>
+    <label class="field">
+      <span>Hasta (incluido)</span>
+      <input id="botellasHasta" type="date">
+    </label>
+    <button class="btn submit" id="botellasSave" type="button">Guardar botellas</button>
+    <p class="msg" id="botellasMsg" role="status" aria-live="polite"></p>
   </section>
 
   <section class="ranking">
@@ -195,10 +224,12 @@
 
     <p class="hint" id="valores" style="display:flex;flex-wrap:wrap;gap:6px 14px;font-weight:700;margin:0 0 12px">
       <span>🍺 Cerveza = 1</span>
+      <span>🍻 Jarra = 1,5 (cuenta como cerveza 🍺)</span>
       <span>🥃 Chupito = 2</span>
       <span>🍹 Cubata = 3</span>
       <span>🌿 Porro = 3</span>
       <span data-cigarros style="display:none">🚬 Cigarro = 0,2</span>
+      <span data-botellas style="display:none">🍾 Botella de mezcla = 9 (solo en el Pilar)</span>
     </p>
 
     <div class="periodo-bar">
@@ -215,10 +246,11 @@
           <tr>
             <th></th>
             <th>Nombre</th>
-            <th>🍺</th>
+            <th title="Cervezas (las jarras cuentan como cerveza)">🍺</th>
             <th>🍹</th>
             <th>🥃</th>
             <th>🌿</th>
+            <th data-botellas-col style="display:none">🍾</th>
             <th data-cigarros style="display:none">🚬</th>
             <th>Puntos</th>
             <th></th>
@@ -252,10 +284,11 @@
         <thead>
           <tr>
             <th>Nombre</th>
-            <th>🍺</th>
+            <th title="Cervezas (las jarras cuentan como cerveza)">🍺</th>
             <th>🍹</th>
             <th>🥃</th>
             <th>🌿</th>
+            <th data-botellas-col style="display:none">🍾</th>
             <th data-cigarros style="display:none">🚬</th>
             <th>Total</th>
           </tr>
@@ -277,6 +310,10 @@
       <input id="editCervezas" type="number" inputmode="numeric" min="0" max="999" step="1">
     </label>
     <label class="field">
+      <span>🍻 Jarras</span>
+      <input id="editJarras" type="number" inputmode="numeric" min="0" max="999" step="1">
+    </label>
+    <label class="field">
       <span>🍹 Cubatas</span>
       <input id="editCubatas" type="number" inputmode="numeric" min="0" max="999" step="1">
     </label>
@@ -287,6 +324,10 @@
     <label class="field">
       <span>🌿 Porros</span>
       <input id="editPorros" type="number" inputmode="numeric" min="0" max="999" step="1">
+    </label>
+    <label class="field" data-botellas-col style="display:none">
+      <span>🍾 Botellas de mezcla</span>
+      <input id="editBotellas" type="number" inputmode="numeric" min="0" max="999" step="1">
     </label>
     <label class="field" data-cigarros style="display:none">
       <span>🚬 Cigarros</span>
@@ -318,6 +359,6 @@
   TRAKETEROS ❤️ · Aquí venimos a disfrutar · 2026
 </footer>
 
-<script src="traketimetro.js?v=16"></script>
+<script src="traketimetro.js?v=18"></script>
 </body>
 </html>

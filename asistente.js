@@ -13,16 +13,17 @@
 //   · mes, fecha especial o "en total"  → los totales guardados (incluyen correcciones a mano)
 //   · rangos de fechas, hoy, ayer, semana → el historial con fecha y hora (hora de Madrid)
 // Los puntos se calculan al momento con la misma tabla que el resto de la web
-// (los cigarros cuentan lo que diga TRAKE_PUNTOS, ahora 0,2).
+// (los cigarros cuentan lo que diga TRAKE_PUNTOS, ahora 0,2; jarra 1,5; botella de mezcla 9).
 // =====================================================================
 
 const TZ = 'Europe/Madrid';
 const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
 const DIAS_SEM = ['domingo', 'lunes', 'martes', 'miercoles', 'jueves', 'viernes', 'sabado'];
-const EMOJI = { cervezas: '🍺', cubatas: '🍹', chupitos: '🥃', porros: '🌿', cigarros: '🚬', puntos: '⭐', total: '🍻' };
+const EMOJI = { cervezas: '🍺', jarras: '🍻', cubatas: '🍹', chupitos: '🥃', porros: '🌿', botellas: '🍾', cigarros: '🚬', puntos: '⭐', total: '📝' };
 const NOMBRE_TIPO = {
-  cervezas: ['cerveza', 'cervezas'], cubatas: ['cubata', 'cubatas'], chupitos: ['chupito', 'chupitos'],
-  porros: ['porro', 'porros'], cigarros: ['cigarro', 'cigarros'], puntos: ['punto', 'puntos'], total: ['apunte', 'apuntes']
+  cervezas: ['cerveza', 'cervezas'], jarras: ['jarra', 'jarras'], cubatas: ['cubata', 'cubatas'], chupitos: ['chupito', 'chupitos'],
+  porros: ['porro', 'porros'], botellas: ['botella de mezcla', 'botellas de mezcla'], cigarros: ['cigarro', 'cigarros'],
+  puntos: ['punto', 'puntos'], total: ['apunte', 'apuntes']
 };
 
 // ---------- utilidades ----------
@@ -89,6 +90,9 @@ export function registerAsistente({ app, getTrake, tipos, puntos, puntosUnidad, 
     const pu = (k) => (puntosUnidad ? puntosUnidad(k, o.name) : (puntos[k] || 0));
     o.puntos = Math.round(tipos.reduce((s, k) => s + (o[k] || 0) * pu(k), 0) * 100) / 100;
     o.total = tipos.reduce((s, k) => s + (o[k] || 0), 0);
+    // Una jarra también es cerveza: al preguntar por cervezas se cuentan juntas
+    // (los puntos ya están calculados arriba, cada jarra sigue valiendo 1,5)
+    if (tipos.includes('jarras')) o.cervezas = (o.cervezas || 0) + (o.jarras || 0);
     return o;
   }
 
@@ -291,6 +295,8 @@ export function registerAsistente({ app, getTrake, tipos, puntos, puntosUnidad, 
     ['cervezas', /\b(cervezas?|birras?|canas?|tercios?|cervecitas?)\b/],
     ['chupitos', /\b(chupitos?|shots?|chupis)\b/],
     ['porros', /\b(porros?|petas?|canutos?|fumadas?)\b/],
+    ['jarras', /\b(jarras?|jarrillas?|pintas?)\b/],
+    ['botellas', /\b(botellas?|botellones?|botellin de mezcla)\b/],
     ['cigarros', /\b(cigarros?|cigarrillos?|pitillos?|pitis?|tabaco)\b/]
   ];
 
@@ -327,7 +333,10 @@ export function registerAsistente({ app, getTrake, tipos, puntos, puntosUnidad, 
   const nombreTipo = (k, n) => NOMBRE_TIPO[k][n === 1 ? 0 : 1];
   const cantidadTxt = (k, n) => (k === 'puntos' ? `${num(n)} ${n === 1 ? 'punto' : 'puntos'}` : `${num(n)} ${nombreTipo(k, n)}`);
   const lineaStats = (o) => {
-    const trozos = tipos.map((k) => `${EMOJI[k]} ${num(o[k])} ${nombreTipo(k, o[k])}`);
+    // Las botellas de mezcla solo salen si hay alguna (fuera del Pilar casi siempre es 0)
+    // Las jarras ya van dentro de las cervezas: se dice entre paréntesis en vez de repetirlas
+    const trozos = tipos.filter((k) => k !== 'jarras' && (k !== 'botellas' || (o[k] || 0) > 0))
+      .map((k) => `${EMOJI[k]} ${num(o[k])} ${nombreTipo(k, o[k])}${k === 'cervezas' && (o.jarras || 0) > 0 ? ` (${num(o.jarras)} en ${o.jarras === 1 ? 'jarra' : 'jarras'})` : ''}`);
     trozos.push(`${EMOJI.puntos} ${num(o.puntos)} ${o.puntos === 1 ? 'punto' : 'puntos'}`);
     return trozos.join(' · ');
   };

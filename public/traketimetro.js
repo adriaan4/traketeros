@@ -4,8 +4,9 @@
 //   POST   /api/admin/traketimetro/ganador→ (admin) poner el Cubata de Oro a mano
 //   POST   /api/traketimetro/add          → { name, tipo, cantidad? } (o multipart con foto opcional "foto")
 //   POST   /api/traketimetro/undo         → { name, tipo, cantidad? }
-//   POST   /api/traketimetro/set          → { name, cervezas, cubatas, chupitos, porros, cigarros? } (corregir a mano)
+//   POST   /api/traketimetro/set          → { name, cervezas, jarras, cubatas, chupitos, porros, botellas?, cigarros? } (corregir a mano)
 //   POST   /api/admin/traketimetro/cigarros → (admin) { modo: 'auto' | 'on' | 'off' } activar/apagar los cigarros
+//   POST   /api/admin/traketimetro/botellas → (admin) { modo, desde, hasta } botella de mezcla (Fiestas del Pilar)
 //   DELETE /api/admin/traketimetro/:name  → borrar a alguien del ranking (solo admin: abre traketimetro.html?admin=1)
 //   GET    /api/traketimetro/stream       → avisos en directo (SSE)
 
@@ -15,11 +16,16 @@ const IS_ADMIN = new URLSearchParams(location.search).get('admin') === '1';
 
 const TIPOS = {
   cervezas: { emoji: '🍺', etiqueta: 'Cerveza' },
+  jarras: { emoji: '🍻', etiqueta: 'Jarra' },
   cubatas: { emoji: '🍹', etiqueta: 'Cubata' },
   chupitos: { emoji: '🥃', etiqueta: 'Chupito' },
   porros: { emoji: '🌿', etiqueta: 'Porro' },
+  botellas: { emoji: '🍾', etiqueta: 'Botella de mezcla', plural: 'Botellas de mezcla' }, // solo se puede apuntar en Fiestas del Pilar (config.botellas)
   cigarros: { emoji: '🚬', etiqueta: 'Cigarro' } // solo visible cuando están activados (ver config.cigarros)
 };
+
+// "3 cervezas", "1 botella de mezcla", "2 botellas de mezcla"
+const nombreTipo = (t, n) => (n > 1 ? (t.plural || t.etiqueta + 's') : t.etiqueta).toLowerCase();
 
 const store = {
   get(k) { try { return localStorage.getItem(k) || ''; } catch { return ''; } },
@@ -126,8 +132,14 @@ let periodos = [];
 let fechas = [];
 let historial = [];
 let fotoElegida = null; // foto opcional (ya reducida) para el próximo apunte
-let config = { cigarros: { activo: false, modo: 'auto', desde: '2026-11-01' } };
+let config = {
+  cigarros: { activo: false, modo: 'auto', desde: '2026-11-01' },
+  botellas: { activo: false, modo: 'auto', desde: '2027-10-09', hasta: '2027-10-17' }
+};
 const cigarrosActivos = () => Boolean(config.cigarros && config.cigarros.activo);
+// Botella de mezcla: el botón solo sale en el Pilar; la columna también si alguien tiene alguna en lo que se ve
+const botellasActivas = () => Boolean(config.botellas && config.botellas.activo);
+const botellasColumna = () => botellasActivas() || [...people, ...totales].some((p) => (p.botellas || 0) > 0);
 
 // Aplica la respuesta del servidor (ranking + lista de periodos + fechas)
 function aplicar(data) {
@@ -147,10 +159,17 @@ function aplicar(data) {
   pintarAdmin();
 }
 
-// Muestra u oculta todo lo de los cigarros (botón, columnas, campo de edición...)
+// Muestra u oculta lo de los cigarros y las botellas (botones, columnas, campos de edición...)
 function pintarCigarros() {
   const on = cigarrosActivos();
   document.querySelectorAll('[data-cigarros]').forEach((el) => { el.style.display = on ? '' : 'none'; });
+  const bot = botellasActivas();
+  document.querySelectorAll('[data-botellas]').forEach((el) => { el.style.display = bot ? '' : 'none'; });
+  const col = botellasColumna();
+  document.querySelectorAll('[data-botellas-col]').forEach((el) => { el.style.display = col ? '' : 'none'; });
+  // Si quedan botones impares, el último ocupa toda la fila
+  const tiles = [...document.querySelectorAll('.tiles .tile')].filter((t) => t.style.display !== 'none');
+  tiles.forEach((t, i) => { t.style.gridColumn = tiles.length % 2 === 1 && i === tiles.length - 1 ? '1 / -1' : ''; });
 }
 
 function pintarSelector() {
@@ -226,10 +245,11 @@ function pintarRanking() {
     <tr>
       <td class="rk-pos">${medallas[i] || (i + 1)}</td>
       <td class="rk-name"><a href="perfil.html?name=${encodeURIComponent(p.name)}" title="Ver perfil de ${escapeHtml(p.name)}">${escapeHtml(p.name)}</a> ${IS_ADMIN || esMio(p.name) ? `<button class="rk-edit-btn rk-edit-inline" type="button" data-editar="${escapeHtml(p.name)}" aria-label="Editar cantidades de ${escapeHtml(p.name)}">✏️</button>` : ''} ${IS_ADMIN ? `<button class="rk-edit-btn rk-edit-inline" type="button" data-borrar="${escapeHtml(p.name)}" aria-label="Borrar a ${escapeHtml(p.name)} del ranking">🗑️</button>` : ''}</td>
-      <td>${p.cervezas}</td>
+      <td>${(p.cervezas || 0) + (p.jarras || 0)}</td>
       <td>${p.cubatas}</td>
       <td>${p.chupitos}</td>
       <td>${p.porros}</td>
+      ${botellasColumna() ? `<td>${p.botellas || 0}</td>` : ''}
       ${cigarrosActivos() ? `<td>${p.cigarros || 0}</td>` : ''}
       <td class="rk-total">${Number(p.puntos).toLocaleString('es-ES')}</td>
       <td class="rk-edit">
@@ -256,20 +276,22 @@ function pintarTotales() {
   tbody.innerHTML = totales.map((p) => `
     <tr>
       <td class="rk-name"><a href="perfil.html?name=${encodeURIComponent(p.name)}" title="Ver perfil de ${escapeHtml(p.name)}">${escapeHtml(p.name)}</a></td>
-      <td>${p.cervezas}</td>
+      <td>${(p.cervezas || 0) + (p.jarras || 0)}</td>
       <td>${p.cubatas}</td>
       <td>${p.chupitos}</td>
       <td>${p.porros}</td>
+      ${botellasColumna() ? `<td>${p.botellas || 0}</td>` : ''}
       ${cigarrosActivos() ? `<td>${p.cigarros || 0}</td>` : ''}
       <td class="rk-total">${p.total}</td>
     </tr>
   `).join('') + `
     <tr>
       <td class="rk-name"><b>TODOS</b></td>
-      <td><b>${suma('cervezas')}</b></td>
+      <td><b>${suma('cervezas') + suma('jarras')}</b></td>
       <td><b>${suma('cubatas')}</b></td>
       <td><b>${suma('chupitos')}</b></td>
       <td><b>${suma('porros')}</b></td>
+      ${botellasColumna() ? `<td><b>${suma('botellas')}</b></td>` : ''}
       ${cigarrosActivos() ? `<td><b>${suma('cigarros')}</b></td>` : ''}
       <td class="rk-total"><b>${suma('total')}</b></td>
     </tr>`;
@@ -335,7 +357,7 @@ async function registrar(tipo) {
 
     lastAction = { name, tipo, cantidad };
     $('undo').hidden = false;
-    const base = `${t.emoji} +${cantidad} ${t.etiqueta.toLowerCase()}${cantidad > 1 ? 's' : ''} para ${name}`;
+    const base = `${t.emoji} +${cantidad} ${nombreTipo(t, cantidad)} para ${name}`;
     if (data.fotoFallo) decirEstado(`${base} (pero la foto no se ha podido guardar 😕)`, 'err');
     else decirEstado(conFoto ? `${base} 📷` : base, 'ok');
   } catch (e) {
@@ -359,7 +381,7 @@ async function deshacer() {
     if (!res.ok) throw new Error(data.error || 'No se ha podido deshacer.');
 
     aplicar(data);
-    decirEstado(`Deshecho: -${cantidad || 1} ${TIPOS[tipo].etiqueta.toLowerCase()}${(cantidad || 1) > 1 ? 's' : ''} de ${name}`, 'ok');
+    decirEstado(`Deshecho: -${cantidad || 1} ${nombreTipo(TIPOS[tipo], cantidad || 1)} de ${name}`, 'ok');
   } catch (e) {
     decirEstado(e.message || 'Ha habido un error.', 'err');
   }
@@ -453,7 +475,6 @@ function pintarHistorial() {
   ul.innerHTML = historial.map((h) => {
     const t = TIPOS[h.tipo] || { emoji: '🍻', etiqueta: h.tipo };
     const f = textoFecha(h.ts);
-    const plural = h.cantidad > 1 ? 's' : '';
     const foto = h.foto
       ? `<button class="hist-foto" type="button" data-foto="${escapeHtml(h.foto.url)}" data-cap="${escapeHtml(h.name + ' · ' + f.dia + ' ' + f.hora)}" aria-label="Ver foto de ${escapeHtml(h.name)}"><img src="${escapeHtml(h.foto.thumb)}" alt="" loading="lazy"></button>`
       : '';
@@ -461,7 +482,7 @@ function pintarHistorial() {
       <li class="hist-item">
         <span class="hist-emoji">${t.emoji}</span>
         <div class="hist-info">
-          <b>${escapeHtml(h.name)}</b> · +${h.cantidad} ${escapeHtml(t.etiqueta.toLowerCase())}${plural}
+          <b>${escapeHtml(h.name)}</b> · +${h.cantidad} ${escapeHtml(nombreTipo(t, h.cantidad))}
           <small>🕒 ${escapeHtml(f.dia)} · ${escapeHtml(f.hora)}</small>
         </div>
         ${foto}
@@ -492,6 +513,8 @@ function abrirEditor(name) {
   editando = name;
   $('editTitle').textContent = `Editar a ${p.name}`;
   $('editCervezas').value = p.cervezas;
+  $('editJarras').value = p.jarras || 0;
+  $('editBotellas').value = p.botellas || 0;
   $('editCubatas').value = p.cubatas;
   $('editChupitos').value = p.chupitos;
   $('editPorros').value = p.porros;
@@ -546,12 +569,15 @@ $('editSave').addEventListener('click', async () => {
     token: TOKEN,
     admin: IS_ADMIN,
     cervezas: numeroEditor('editCervezas'),
+    jarras: numeroEditor('editJarras'),
     cubatas: numeroEditor('editCubatas'),
     chupitos: numeroEditor('editChupitos'),
     porros: numeroEditor('editPorros')
   };
   // Con los cigarros apagados no se manda el campo: el servidor conserva lo que hubiera
   if (cigarrosActivos()) body.cigarros = numeroEditor('editCigarros');
+  // Igual con las botellas: si su campo no se ve, el servidor conserva lo que hubiera
+  if (botellasColumna()) body.botellas = numeroEditor('editBotellas');
 
   const saveBtn = $('editSave');
   saveBtn.disabled = true;
@@ -611,6 +637,20 @@ function pintarAdmin() {
     cEstado.textContent = cigarrosActivos()
       ? '🚬 Ahora mismo los cigarros están ACTIVADOS (cuentan 0,2 puntos y salen en ranking, perfiles, Salón de la Fama, Cubata de Oro y TKT365).'
       : `🚬 Ahora mismo los cigarros están DESACTIVADOS. En modo automático se activan el ${formatoFecha(config.cigarros.desde)}.`;
+  }
+
+  const b = config.botellas || {};
+  const bModo = $('botellasModo');
+  if (bModo && document.activeElement !== bModo) bModo.value = b.modo || 'auto';
+  const bDesde = $('botellasDesde');
+  if (bDesde && document.activeElement !== bDesde && b.desde) bDesde.value = b.desde;
+  const bHasta = $('botellasHasta');
+  if (bHasta && document.activeElement !== bHasta && b.hasta) bHasta.value = b.hasta;
+  const bEstado = $('botellasEstado');
+  if (bEstado) {
+    bEstado.textContent = botellasActivas()
+      ? '🍾 Ahora mismo la botella de mezcla está ACTIVADA (vale 9 puntos y sale el botón para apuntarla).'
+      : `🍾 Ahora mismo la botella de mezcla está DESACTIVADA. En modo automático solo se puede apuntar del ${formatoFecha(b.desde)} al ${formatoFecha(b.hasta)}. Lo ya apuntado sigue contando.`;
   }
 
   const sel = $('ganadorPeriodo');
@@ -675,6 +715,20 @@ if (IS_ADMIN) {
       msgAdmin('cigarrosMsg', 'Guardado 🚬', 'ok');
     } catch (err) {
       msgAdmin('cigarrosMsg', err.message, 'err');
+    }
+  });
+
+  $('botellasSave').addEventListener('click', async () => {
+    try {
+      const data = await llamarAdmin('/api/admin/traketimetro/botellas', 'POST', {
+        modo: $('botellasModo').value,
+        desde: $('botellasDesde').value,
+        hasta: $('botellasHasta').value
+      });
+      aplicar(data);
+      msgAdmin('botellasMsg', 'Guardado 🍾', 'ok');
+    } catch (err) {
+      msgAdmin('botellasMsg', err.message, 'err');
     }
   });
 
