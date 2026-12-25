@@ -1,6 +1,6 @@
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const labels={cervezas:'🍺 Cervezas',cubatas:'🍹 Cubatas',chupitos:'🥃 Chupitos',porros:'🌿 Porros'};
+const labels={cervezas:'🍺 Cervezas',jarras:'🍻 Jarras',cubatas:'🍹 Cubatas',chupitos:'🥃 Chupitos',porros:'🌿 Porros'};
 const params=new URLSearchParams(location.search);
 function pintarFrase(t){$('frase').textContent=t||'';$('frase').hidden=!t;}
 // Solo el dueño del perfil (mismo dispositivo/nombre que en TKT365) ve el cuadro para cambiar su frase
@@ -81,13 +81,15 @@ if(!requested){
   return d;
 }).then(async d=>{
   const p=d.person;
+  // Botellas de mezcla (Pilar): salen si están activadas o si la persona tiene alguna
+  if((d.config&&d.config.botellas&&d.config.botellas.activo)||(p.botellas||0)>0||(d.recent&&d.recent.botellas||0)>0)labels.botellas='🍾 Botellas de mezcla';
   if(d.config&&d.config.cigarros&&d.config.cigarros.activo)labels.cigarros='🚬 Cigarros';
   $('name').textContent=p.name;
   pintarFrase(d.frase);
   document.title='Traketeros · '+p.name;
   $('totals').innerHTML=Object.entries(labels).map(([k,v])=>`<div class="community-stat"><span>${v}</span><b>${p[k]||0}</b></div>`).join('')+`<div class="community-stat"><span>⭐ Puntos</span><b>${Number(p.puntos||0).toLocaleString('es-ES')}</b></div><div class="community-stat"><span>📝 Registros</span><b>${p.apuntes||0}</b></div>`;
   $('recent').innerHTML=Object.entries(labels).map(([k,v])=>`<div class="community-stat"><span>${v}</span><b>${d.recent[k]||0}</b></div>`).join('');
-  $('activity').innerHTML=(d.activity||[]).map(a=>`<li><div class="community-row"><b>${labels[a.tipo]||esc(a.tipo)} × ${Number(a.cantidad)||1}</b><small>${fmt(a.ts)}</small></div>${a.foto?.url?`<a href="${esc(a.foto.url)}" target="_blank" rel="noopener">Ver foto del registro ↗</a>`:''}</li>`).join('')||'<li class="community-empty">No hay actividad detallada guardada para este perfil.</li>';
+  $('activity').innerHTML=(d.activity||[]).map(a=>`<li><div class="community-row"><b>${labels[a.tipo]||({vino:'🍷 Copas de vino',champan:'🥂 Copas de champán',botellas:'🍾 Botellas de mezcla',cigarros:'🚬 Cigarros'})[a.tipo]||esc(a.tipo)} × ${Number(a.cantidad)||1}</b><small>${fmt(a.ts)}</small></div>${a.foto?.url?`<a href="${esc(a.foto.url)}" target="_blank" rel="noopener">Ver foto del registro ↗</a>`:''}</li>`).join('')||'<li class="community-empty">No hay actividad detallada guardada para este perfil.</li>';
   const meta=(d.config&&d.config.cardStatMeta)||{};
   const activas=((d.config&&d.config.cardStats)||[]).filter(k=>meta[k]);
   pintarCarta(p,meta,activas);

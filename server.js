@@ -800,7 +800,7 @@ app.delete('/api/admin/photos/past/:id', adminAuth, photosOnly, async (req, res)
 });
 
 // =========================
-// TRAKETÍMETRO (marcador de cervezas, cubatas, chupitos, porros y cigarros)
+// TRAKETÍMETRO (marcador de cervezas, jarras, cubatas, chupitos, porros, copas, botellas y cigarros)
 // =========================
 // Los datos se organizan por MESES: cada mes tiene su propio ranking y al
 // empezar un mes nuevo arranca de cero solo (el mes se calcula con la hora de
@@ -809,8 +809,11 @@ app.delete('/api/admin/photos/past/:id', adminAuth, photosOnly, async (req, res)
 // Además el admin puede crear FECHAS especiales (San Miguel, San Roque...):
 // mientras dura una fecha, lo que se apunta cuenta para el mes Y para esa fecha.
 //
-// Puntuación (oculta, solo sirve para ordenar): porro 3, cubata 3, chupito 2,
-// cerveza 1, cigarro 0,2 (los cigarros solo cuentan mientras estén activados).
+// Puntuación (oculta, solo sirve para ordenar): botella de mezcla 9, porro 3, cubata 3,
+// chupito 2, jarra 1,5, cerveza 1, copa de vino 0,3, copa de champán 0,3, cigarro 0,2 (los
+// cigarros solo cuentan mientras estén activados). Las botellas de mezcla solo se pueden
+// APUNTAR en Fiestas del Pilar (fechas editables desde admin) y las copas de vino y champán
+// solo cuando el admin las activa (fiestas señaladas); lo apuntado sigue contando después.
 //
 // Se guarda en memoria, en un fichero local (data/traketimetro.json) como
 // caché rápida, y además se respalda en Cloudinary (como archivo "raw") cada
@@ -820,11 +823,22 @@ app.delete('/api/admin/photos/past/:id', adminAuth, photosOnly, async (req, res)
 // primero desde ahí; el fichero local es solo un plan B si Cloudinary no
 // está configurado o falla justo en ese momento.
 
-// TRAKE_TIPOS es una lista "viva": 'cigarros' se añade o se quita EN SITIO (mismo array)
-// según esté activado o no (ver trakeSyncTipos), así TKT365 y el Higher or Lower, que
-// reciben esta misma lista, se enteran sin tocar nada más.
-const TRAKE_TIPOS = ['cervezas', 'cubatas', 'chupitos', 'porros'];
-const TRAKE_PUNTOS = { porros: 3, cubatas: 3, chupitos: 2, cervezas: 1, cigarros: 0.2 };
+// TRAKE_TIPOS es una lista "viva": 'cigarros' y 'botellas' se añaden o se quitan EN SITIO
+// (mismo array) según estén activados o no (ver trakeSyncTipos), así TKT365 y el Higher or
+// Lower, que reciben estas mismas listas, se enteran sin tocar nada más.
+//  · TRAKE_TIPOS        → lo que se puede APUNTAR ahora (y lo que usan los juegos)
+//  · TRAKE_TIPOS_PUNTOS → lo que CUENTA para puntos y totales: lo mismo, pero las botellas
+//                         siempre (lo apuntado en el Pilar sigue valiendo cuando acaba)
+const TRAKE_ORDEN = ['cervezas', 'jarras', 'cubatas', 'chupitos', 'porros', 'vino', 'champan', 'botellas', 'cigarros'];
+const TRAKE_TIPOS = ['cervezas', 'jarras', 'cubatas', 'chupitos', 'porros'];
+const TRAKE_TIPOS_PUNTOS = ['cervezas', 'jarras', 'cubatas', 'chupitos', 'porros', 'vino', 'champan', 'botellas'];
+const TRAKE_PUNTOS = { botellas: 9, porros: 3, cubatas: 3, chupitos: 2, jarras: 1.5, cervezas: 1, vino: 0.3, champan: 0.3, cigarros: 0.2 };
+// Copas de vino y de champán: las activa y desactiva el admin cuando quiera (fiestas señaladas).
+// SOLO suman puntos: no tienen columna en ninguna tabla ni entran en juegos ni en la Carta,
+// pero sí salen en el historial.
+const TRAKE_COPAS = ['vino', 'champan'];
+// Lo que usan el Higher or Lower y la Carta: lo apuntable, sin las copas
+const TRAKE_TIPOS_JUEGOS = ['cervezas', 'jarras', 'cubatas', 'chupitos', 'porros'];
 // Ajustes por persona del valor del cigarro (clave = nombre en minúsculas)
 const TRAKE_PUNTOS_CIGARRO_POR_NOMBRE = { dluri: 0.1 };
 // Puntos de UNA unidad de un tipo para una persona (los cigarros dependen de quién sea)
@@ -838,6 +852,12 @@ function trakePuntosUnidad(tipo, name) {
 // Los cigarros se activan solos a partir de esta fecha (hora de Madrid), salvo que el
 // admin los fuerce antes ("on") o los apague ("off") desde traketimetro.html?admin=1.
 const CIGARROS_DESDE = '2026-11-01';
+// Botella de mezcla: solo se puede apuntar durante las Fiestas del Pilar. Fechas de 2027
+// (aún sin confirmar por el Ayuntamiento: sábado 9 a domingo 17 de octubre); el admin las
+// puede cambiar desde traketimetro.html?admin=1, y también forzarlas ("on") o apagarlas ("off").
+const BOTELLAS_DESDE = '2027-10-09';
+const BOTELLAS_HASTA = '2027-10-17';
+const TRAKE_FECHA_RE = /^\d{4}-\d{2}-\d{2}$/;
 const TRAKE_DATA_DIR = path.join(__dirname, 'data');
 const TRAKE_FILE = path.join(TRAKE_DATA_DIR, 'traketimetro.json');
 const TRAKE_CLOUD_ID = 'traketeros_data/traketimetro'; // public_id del respaldo en Cloudinary
@@ -850,13 +870,25 @@ const MESES_ES = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio'
 //   events:    [ { id, name, start: 'YYYY-MM-DD', end: 'YYYY-MM-DD' } ],
 //   eventData: { <id>: { <nombre en minúsculas>: {...} } },
 //   overrides: { 'm:YYYY-MM' | 'e:<id>': 'Nombre del ganador a mano' },
-//   settings:  { cigarros: 'auto' | 'on' | 'off' }   (auto = se activan solos el 2026-11-01)
+//   settings:  { cigarros: 'auto' | 'on' | 'off',     (auto = se activan solos el 2026-11-01)
+//                botellas: 'auto' | 'on' | 'off', botellasDesde, botellasHasta,  (auto = solo en esas fechas)
+//                vino: 'on' | 'off', champan: 'on' | 'off' }   (copas: las enciende el admin)
 //   log:       [ { id, name, tipo, cantidad, ts, foto?: { id, publicId?, url? } } ]   (historial con fecha/hora y foto opcional)
 // }
 let trakeData = trakeEmpty();
 
 function trakeEmpty() {
-  return { version: 2, months: {}, events: [], eventData: {}, overrides: {}, settings: { cigarros: 'auto' }, log: [] };
+  return { version: 2, months: {}, events: [], eventData: {}, overrides: {}, settings: trakeSettingsNormalize({}), log: [] };
+}
+
+function trakeSettingsNormalize(raw) {
+  const modo = (v) => (['auto', 'on', 'off'].includes(v) ? v : 'auto');
+  const fecha = (v, def) => (TRAKE_FECHA_RE.test(String(v || '')) ? String(v) : def);
+  const desde = fecha(raw?.botellasDesde, BOTELLAS_DESDE);
+  let hasta = fecha(raw?.botellasHasta, BOTELLAS_HASTA);
+  if (hasta < desde) hasta = desde;
+  const onoff = (v) => (v === 'off' ? 'off' : 'on'); // las copas empiezan activadas
+  return { cigarros: modo(raw?.cigarros), botellas: modo(raw?.botellas), botellasDesde: desde, botellasHasta: hasta, vino: onoff(raw?.vino), champan: onoff(raw?.champan) };
 }
 
 // Los datos antiguos eran un único ranking sin fechas. Eran los de septiembre
@@ -870,7 +902,7 @@ function trakeNormalize(raw) {
       events: Array.isArray(raw.events) ? raw.events : [],
       eventData: raw.eventData || {},
       overrides: raw.overrides || {},
-      settings: { cigarros: ['auto', 'on', 'off'].includes(raw.settings?.cigarros) ? raw.settings.cigarros : 'auto' },
+      settings: trakeSettingsNormalize(raw.settings),
       // Datos anteriores no tienen historial: se queda vacío, sin tocar nada más
       log: Array.isArray(raw.log) ? raw.log : []
     };
@@ -997,32 +1029,70 @@ function trakeCigarrosActivos() {
   return trakeHoy() >= CIGARROS_DESDE;
 }
 
-// Deja TRAKE_TIPOS (lista compartida con TKT365 y Higher or Lower) al día. Devuelve true si ha cambiado.
+// ---------- Botellas de mezcla: solo en Fiestas del Pilar ----------
+function trakeBotellasModo() {
+  const m = trakeData.settings?.botellas;
+  return m === 'on' || m === 'off' ? m : 'auto';
+}
+
+function trakeBotellasActivas() {
+  const modo = trakeBotellasModo();
+  if (modo === 'on') return true;
+  if (modo === 'off') return false;
+  const s = trakeSettingsNormalize(trakeData.settings);
+  const hoy = trakeHoy();
+  return s.botellasDesde <= hoy && hoy <= s.botellasHasta;
+}
+
+function trakeCopaActiva(tipo) {
+  return trakeSettingsNormalize(trakeData.settings)[tipo] === 'on';
+}
+
+// Rehace una lista EN SITIO (mismo array) con el orden de TRAKE_ORDEN. Devuelve true si cambia.
+function trakeRehacer(lista, quiere) {
+  const nueva = TRAKE_ORDEN.filter((t) => quiere.has(t));
+  if (nueva.join() === lista.join()) return false;
+  lista.splice(0, lista.length, ...nueva);
+  return true;
+}
+
+// Deja TRAKE_TIPOS y TRAKE_TIPOS_PUNTOS (listas compartidas con TKT365, Higher or Lower y el
+// asistente) al día. Devuelve true si ha cambiado algo.
 function trakeSyncTipos() {
-  const quiere = trakeCigarrosActivos();
-  const i = TRAKE_TIPOS.indexOf('cigarros');
-  if (quiere && i === -1) { TRAKE_TIPOS.push('cigarros'); return true; }
-  if (!quiere && i !== -1) { TRAKE_TIPOS.splice(i, 1); return true; }
-  return false;
+  const base = ['cervezas', 'jarras', 'cubatas', 'chupitos', 'porros'];
+  const cig = trakeCigarrosActivos();
+  const copas = TRAKE_COPAS.filter((t) => trakeCopaActiva(t));
+  const apuntar = new Set([...base, ...copas, ...(trakeBotellasActivas() ? ['botellas'] : []), ...(cig ? ['cigarros'] : [])]);
+  const contar = new Set([...base, ...TRAKE_COPAS, 'botellas', ...(cig ? ['cigarros'] : [])]);
+  const a = trakeRehacer(TRAKE_TIPOS, apuntar);
+  const b = trakeRehacer(TRAKE_TIPOS_PUNTOS, contar);
+  const c = trakeRehacer(TRAKE_TIPOS_JUEGOS, new Set([...apuntar].filter((t) => !TRAKE_COPAS.includes(t))));
+  return a || b || c;
 }
 
 function trakeConfig() {
-  return { cigarros: { activo: trakeCigarrosActivos(), modo: trakeCigarrosModo(), desde: CIGARROS_DESDE } };
+  const s = trakeSettingsNormalize(trakeData.settings);
+  return {
+    cigarros: { activo: trakeCigarrosActivos(), modo: trakeCigarrosModo(), desde: CIGARROS_DESDE },
+    botellas: { activo: trakeBotellasActivas(), modo: trakeBotellasModo(), desde: s.botellasDesde, hasta: s.botellasHasta },
+    vino: { activo: s.vino === 'on' },
+    champan: { activo: s.champan === 'on' }
+  };
 }
 
-// Persona a cero con todos los tipos (los datos antiguos sin 'cigarros' se leen como 0)
+// Persona a cero con todos los tipos (los datos antiguos sin 'cigarros', 'jarras' o 'botellas' se leen como 0)
 function trakePersonaVacia(name) {
-  return { name, cervezas: 0, cubatas: 0, chupitos: 0, porros: 0, cigarros: 0 };
+  return { name, cervezas: 0, jarras: 0, cubatas: 0, chupitos: 0, porros: 0, vino: 0, champan: 0, botellas: 0, cigarros: 0 };
 }
 
 // ---------- Puntos y ranking ----------
 function trakePuntos(p) {
-  const total = TRAKE_TIPOS.reduce((s, t) => s + (p[t] || 0) * trakePuntosUnidad(t, p.name), 0);
+  const total = TRAKE_TIPOS_PUNTOS.reduce((s, t) => s + (p[t] || 0) * trakePuntosUnidad(t, p.name), 0);
   return Math.round(total * 100) / 100; // evita 0,6000000000000001
 }
 
 function trakeTotal(p) {
-  return TRAKE_TIPOS.reduce((s, t) => s + (p[t] || 0), 0);
+  return TRAKE_TIPOS_PUNTOS.reduce((s, t) => s + (p[t] || 0), 0);
 }
 
 // Ranking de un periodo ('m:YYYY-MM' o 'e:<id>'), ordenado por puntos.
@@ -1036,9 +1106,13 @@ function trakeListOf(bucket) {
     .map((p) => ({
       name: p.name,
       cervezas: p.cervezas || 0,
+      jarras: p.jarras || 0,
       cubatas: p.cubatas || 0,
       chupitos: p.chupitos || 0,
       porros: p.porros || 0,
+      vino: p.vino || 0,
+      champan: p.champan || 0,
+      botellas: p.botellas || 0,
       cigarros: p.cigarros || 0,
       total: trakeTotal(p),
       puntos: trakePuntos(p)
@@ -1126,7 +1200,7 @@ function trakeTotalesHistoricos() {
       const key = String(p.name || '').trim().toLowerCase();
       if (!key) continue;
       const cur = acc.get(key) || trakePersonaVacia(p.name);
-      for (const t of TRAKE_TIPOS) cur[t] += p[t] || 0;
+      for (const t of TRAKE_TIPOS_PUNTOS) cur[t] += p[t] || 0;
       acc.set(key, cur);
     }
   }
@@ -1185,7 +1259,7 @@ function trakeHistorial(periodo) {
   const out = [];
   for (let i = trakeData.log.length - 1; i >= 0 && out.length < TRAKE_LOG_VISIBLES; i--) {
     const l = trakeData.log[i];
-    if (!TRAKE_TIPOS.includes(l.tipo)) continue; // p. ej. cigarros mientras estén apagados
+    if (!TRAKE_TIPOS_PUNTOS.includes(l.tipo)) continue; // p. ej. cigarros mientras estén apagados
     const dia = trakeDiaFmt.format(new Date(l.ts));
     if (mes && dia.slice(0, 7) !== mes) continue;
     if (ev && !(ev.start <= dia && dia <= (ev.end || ev.start))) continue;
@@ -1241,9 +1315,9 @@ setInterval(() => {
 let trakeUltimoDia = trakeHoy();
 setInterval(() => {
   const hoy = trakeHoy();
-  const cambioTipos = trakeSyncTipos(); // p. ej. los cigarros se activan solos el 1 de noviembre
+  const cambioTipos = trakeSyncTipos(); // p. ej. las botellas se activan solas al empezar el Pilar
   if (cambioTipos) {
-    try { tkt365Api?.recalcularCuotas('cigarros'); } catch (e) { console.error('TKT365: no se pudieron recalcular las cuotas:', e.message || e); }
+    try { tkt365Api?.recalcularCuotas('tipos'); } catch (e) { console.error('TKT365: no se pudieron recalcular las cuotas:', e.message || e); }
   }
   if (hoy !== trakeUltimoDia || cambioTipos) {
     trakeUltimoDia = hoy;
@@ -1255,7 +1329,7 @@ setInterval(() => {
 // (así los cigarros aparecen/desaparecen justo a tiempo, sin esperar al reloj de arriba).
 app.use('/api', (req, res, next) => {
   if (trakeSyncTipos()) {
-    try { tkt365Api?.recalcularCuotas('cigarros'); } catch { /* se recalcula en el siguiente registro */ }
+    try { tkt365Api?.recalcularCuotas('tipos'); } catch { /* se recalcula en el siguiente registro */ }
     broadcastTrakeChanged();
   }
   next();
@@ -1285,7 +1359,12 @@ function trakeValidate(req, res) {
     return null;
   }
   if (!TRAKE_TIPOS.includes(tipo)) {
-    res.status(400).json({ error: tipo === 'cigarros' ? 'Los cigarros todavía no están activados.' : 'Tipo no válido.' });
+    const msg = tipo === 'cigarros' ? 'Los cigarros todavía no están activados.'
+      : tipo === 'botellas' ? 'La botella de mezcla solo se puede apuntar en Fiestas del Pilar. 🍾'
+      : tipo === 'vino' ? 'Las copas de vino ahora mismo no están activadas. 🍷'
+      : tipo === 'champan' ? 'Las copas de champán ahora mismo no están activadas. 🥂'
+      : 'Tipo no válido.';
+    res.status(400).json({ error: msg });
     return null;
   }
   return { name, tipo, cantidad };
@@ -1526,7 +1605,11 @@ app.post('/api/traketimetro/set', trakeSoloDuenoOAdmin, (req, res) => {
     cubatas: clamp(req.body?.cubatas),
     chupitos: clamp(req.body?.chupitos),
     porros: clamp(req.body?.porros),
-    // Si la petición no trae cigarros (página antigua en caché) se respeta lo que ya había
+    // Si la petición no trae alguno (página antigua en caché) se respeta lo que ya había
+    jarras: req.body?.jarras === undefined ? (bucket[key].jarras || 0) : clamp(req.body.jarras),
+    botellas: req.body?.botellas === undefined ? (bucket[key].botellas || 0) : clamp(req.body.botellas),
+    vino: req.body?.vino === undefined ? (bucket[key].vino || 0) : clamp(req.body.vino),
+    champan: req.body?.champan === undefined ? (bucket[key].champan || 0) : clamp(req.body.champan),
     cigarros: req.body?.cigarros === undefined ? (bucket[key].cigarros || 0) : clamp(req.body.cigarros)
   };
   trakeSave();
@@ -1599,6 +1682,36 @@ app.post('/api/admin/traketimetro/cigarros', adminAuth, (req, res) => {
   res.json(trakeRespuesta(periodoDe(req)));
 });
 
+// Botellas de mezcla: 'auto' (solo entre desde y hasta, hora de Madrid), 'on' u 'off'.
+// body { modo?, desde?: 'YYYY-MM-DD', hasta?: 'YYYY-MM-DD' }. No se borra nada al apagarlas.
+app.post('/api/admin/traketimetro/botellas', adminAuth, (req, res) => {
+  const actual = trakeSettingsNormalize(trakeData.settings);
+  const modo = req.body?.modo === undefined ? actual.botellas : String(req.body.modo);
+  if (!['auto', 'on', 'off'].includes(modo)) return res.status(400).json({ error: 'Modo no válido.' });
+  const desde = req.body?.desde === undefined ? actual.botellasDesde : String(req.body.desde);
+  const hasta = req.body?.hasta === undefined ? actual.botellasHasta : String(req.body.hasta);
+  if (!TRAKE_FECHA_RE.test(desde) || !TRAKE_FECHA_RE.test(hasta)) return res.status(400).json({ error: 'Fechas no válidas.' });
+  if (hasta < desde) return res.status(400).json({ error: 'La fecha de fin no puede ser antes que la de inicio.' });
+  trakeData.settings = trakeSettingsNormalize({ ...(trakeData.settings || {}), botellas: modo, botellasDesde: desde, botellasHasta: hasta });
+  trakeSyncTipos();
+  trakeSave(); // también recalcula las cuotas de TKT365
+  broadcastTrakeChanged();
+  res.json(trakeRespuesta(periodoDe(req)));
+});
+
+// Copas de vino y de champán: el admin las enciende o apaga cuando quiera.
+// body { vino?: true|false, champan?: true|false }. No se borra nada al apagarlas.
+app.post('/api/admin/traketimetro/copas', adminAuth, (req, res) => {
+  const actual = trakeSettingsNormalize(trakeData.settings);
+  const cambio = {};
+  for (const t of TRAKE_COPAS) if (typeof req.body?.[t] === 'boolean') cambio[t] = req.body[t] ? 'on' : 'off';
+  trakeData.settings = trakeSettingsNormalize({ ...actual, ...cambio });
+  trakeSyncTipos();
+  trakeSave(); // también recalcula las cuotas de TKT365
+  broadcastTrakeChanged();
+  res.json(trakeRespuesta(periodoDe(req)));
+});
+
 // Poner (o quitar, dejando el nombre vacío) a mano el Cubata de Oro de un mes
 // o de una fecha: body { periodo: 'm:2026-09' | 'e:<id>', name }
 app.post('/api/admin/traketimetro/ganador', adminAuth, (req, res) => {
@@ -1623,9 +1736,13 @@ let communityData = { events: [], notices: [], cardPhotos: {}, cardStats: ['cerv
 // El admin decide cuáles se ven (botón "añadir"/"borrar" en admin-comunidad.html).
 const CARD_STAT_META = {
   cervezas: { emoji: '🍺', label: 'Cervezas' },
+  jarras: { emoji: '🍻', label: 'Jarras' },
   cubatas: { emoji: '🍹', label: 'Cubatas' },
   chupitos: { emoji: '🥃', label: 'Chupitos' },
   porros: { emoji: '🌿', label: 'Porros' },
+  vino: { emoji: '🍷', label: 'Copas de vino' },
+  champan: { emoji: '🥂', label: 'Copas de champán' },
+  botellas: { emoji: '🍾', label: 'Botellas de mezcla' },
   cigarros: { emoji: '🚬', label: 'Cigarros' }
 };
 function communityNormalize(raw) {
@@ -1697,7 +1814,7 @@ function trakeAggregate() {
     const key = name.toLocaleLowerCase('es');
     if (!byName.has(key)) byName.set(key, { ...trakePersonaVacia(name), puntos: 0, apuntes: 0, ultimaActividad: 0 });
     const x = byName.get(key);
-    for (const tipo of TRAKE_TIPOS) x[tipo] += Math.max(0, Number(row?.[tipo]) || 0);
+    for (const tipo of TRAKE_TIPOS_PUNTOS) x[tipo] += Math.max(0, Number(row?.[tipo]) || 0);
     x.puntos = trakePuntos(x);
   };
   for (const mes of Object.values(trakeData.months || {})) for (const row of Object.values(mes || {})) add(row);
@@ -1733,7 +1850,7 @@ function trakeAggregate() {
 // Categorías que se ven en la Carta: lo que el admin tiene activado, pero los
 // cigarros solo cuentan mientras estén encendidos (igual que en el resto de la web).
 function cardConfig() {
-  const disponibles = TRAKE_TIPOS.slice(); // ya incluye 'cigarros' si está activo (ver trakeSyncTipos)
+  const disponibles = TRAKE_TIPOS_JUEGOS.slice(); // ya incluye 'cigarros' si está activo; nunca las copas
   const activas = communityData.cardStats.filter((k) => disponibles.includes(k));
   // Los cigarros salen solos en la carta en cuanto están activados en el Traketímetro
   if (disponibles.includes('cigarros') && !activas.includes('cigarros')) activas.push('cigarros');
@@ -1754,10 +1871,10 @@ app.get('/api/community/profile', (req, res) => {
   if (!person) return res.status(404).json({ error: 'No existe ese nombre en el Traketímetro.' });
   const key = person.name.toLocaleLowerCase('es');
   const activity = (trakeData.log || []).filter(x => String(x.name||'').trim().toLocaleLowerCase('es') === key).sort((a,b)=>(b.ts||0)-(a.ts||0)).slice(0,50);
-  const recent = { cervezas: 0, cubatas: 0, chupitos: 0, porros: 0, cigarros: 0 };
+  const recent = { cervezas: 0, jarras: 0, cubatas: 0, chupitos: 0, porros: 0, vino: 0, champan: 0, botellas: 0, cigarros: 0 };
   const cutoff = Date.now() - 30*24*60*60*1000;
-  for (const x of activity) if ((Number(x.ts)||0) >= cutoff && recent[x.tipo] !== undefined && TRAKE_TIPOS.includes(x.tipo)) recent[x.tipo] += Number(x.cantidad)||0;
-  res.json({ person, activity: activity.filter(x => TRAKE_TIPOS.includes(x.tipo)), recent, frase: communityData.perfilFrases[key]?.texto || '', config: { ...trakeConfig(), ...cardConfig() } });
+  for (const x of activity) if ((Number(x.ts)||0) >= cutoff && recent[x.tipo] !== undefined && TRAKE_TIPOS_PUNTOS.includes(x.tipo)) recent[x.tipo] += Number(x.cantidad)||0;
+  res.json({ person, activity: activity.filter(x => TRAKE_TIPOS_PUNTOS.includes(x.tipo)), recent, frase: communityData.perfilFrases[key]?.texto || '', config: { ...trakeConfig(), ...cardConfig() } });
 });
 // ---------- Foto de la Carta: MISMA identidad que TKT365 (token del dispositivo -> nombre) ----------
 // Un dispositivo solo puede subir la foto del nombre que ya tiene elegido en TKT365 (api.post('/claim')).
@@ -1935,7 +2052,7 @@ tkt365Api = registerTkt365({
   app,
   adminAuth,
   getTrake: () => trakeData,
-  tipos: TRAKE_TIPOS,
+  tipos: TRAKE_TIPOS_PUNTOS, // lo que cuenta para puntos (botellas incluidas también después del Pilar)
   puntos: TRAKE_PUNTOS,
   puntosUnidad: trakePuntosUnidad,
   hoy: trakeHoy,
@@ -1949,7 +2066,7 @@ tkt365Api = registerTkt365({
 registerHigherLower({
   app,
   getTrake: () => trakeData,
-  tipos: TRAKE_TIPOS,
+  tipos: TRAKE_TIPOS_JUEGOS, // sin copas de vino/champán (solo suman puntos)
   hoy: trakeHoy,
   ready: trakeReady,
   tkt: tkt365Api.juegos,
@@ -1974,7 +2091,7 @@ registerStop({
 registerAsistente({
   app,
   getTrake: () => trakeData,
-  tipos: TRAKE_TIPOS,
+  tipos: TRAKE_TIPOS_PUNTOS,
   puntos: TRAKE_PUNTOS,
   puntosUnidad: trakePuntosUnidad,
   hoy: trakeHoy,

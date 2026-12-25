@@ -106,14 +106,18 @@ function pintarAvisos(notices) {
 function pintarLideres(people, config) {
   const conCigarros = Boolean(config && config.cigarros && config.cigarros.activo);
   document.querySelectorAll('[data-cigarros]').forEach((el) => { el.style.display = conCigarros ? '' : 'none'; });
-  const columnas = conCigarros ? 8 : 7;
+  // Botellas de mezcla (Pilar): columna si están activadas o si alguien de la lista tiene alguna
+  const top = people.slice(0, 8);
+  const conBotellas = Boolean(config && config.botellas && config.botellas.activo) || top.some((p) => (p.botellas || 0) > 0);
+  document.querySelectorAll('[data-botellas-col]').forEach((el) => { el.style.display = conBotellas ? '' : 'none'; });
+  const columnas = 8 + (conCigarros ? 1 : 0) + (conBotellas ? 1 : 0);
   const medallas = ['🥇', '🥈', '🥉'];
   $('tilePeople').textContent = people.length ? `${people.length} traketeros en el marcador` : 'Apunta tu consumo';
   $('leaders').innerHTML = people.slice(0, 8).map((p, i) => `
     <tr>
       <td>${medallas[i] || i + 1}</td>
       <td><a href="perfil.html?name=${encodeURIComponent(p.name)}">${esc(p.name)}</a></td>
-      <td>${esc(p.cervezas)}</td><td>${esc(p.cubatas)}</td><td>${esc(p.chupitos)}</td><td>${esc(p.porros)}</td>${conCigarros ? `<td>${esc(p.cigarros)}</td>` : ''}
+      <td>${esc(p.cervezas)}</td><td>${esc(p.jarras || 0)}</td><td>${esc(p.cubatas)}</td><td>${esc(p.chupitos)}</td><td>${esc(p.porros)}</td>${conBotellas ? `<td>${esc(p.botellas || 0)}</td>` : ''}${conCigarros ? `<td>${esc(p.cigarros)}</td>` : ''}
       <td><b>${esc(Number(p.puntos).toLocaleString('es-ES'))}</b></td>
     </tr>`).join('') || `<tr><td colspan="${columnas}">Todavía no hay estadísticas.</td></tr>`;
 }

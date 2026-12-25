@@ -20,6 +20,8 @@ const TIPOS = {
   cubatas: { emoji: '🍹', etiqueta: 'Cubata' },
   chupitos: { emoji: '🥃', etiqueta: 'Chupito' },
   porros: { emoji: '🌿', etiqueta: 'Porro' },
+  vino: { emoji: '🍷', etiqueta: 'Copa de vino', plural: 'Copas de vino' }, // solo suman puntos (sin columna); las activa el admin
+  champan: { emoji: '🥂', etiqueta: 'Copa de champán', plural: 'Copas de champán' },
   botellas: { emoji: '🍾', etiqueta: 'Botella de mezcla', plural: 'Botellas de mezcla' }, // solo se puede apuntar en Fiestas del Pilar (config.botellas)
   cigarros: { emoji: '🚬', etiqueta: 'Cigarro' } // solo visible cuando están activados (ver config.cigarros)
 };
@@ -134,7 +136,9 @@ let historial = [];
 let fotoElegida = null; // foto opcional (ya reducida) para el próximo apunte
 let config = {
   cigarros: { activo: false, modo: 'auto', desde: '2026-11-01' },
-  botellas: { activo: false, modo: 'auto', desde: '2027-10-09', hasta: '2027-10-17' }
+  botellas: { activo: false, modo: 'auto', desde: '2027-10-09', hasta: '2027-10-17' },
+  vino: { activo: false },
+  champan: { activo: false }
 };
 const cigarrosActivos = () => Boolean(config.cigarros && config.cigarros.activo);
 // Botella de mezcla: el botón solo sale en el Pilar; la columna también si alguien tiene alguna en lo que se ve
@@ -167,6 +171,11 @@ function pintarCigarros() {
   document.querySelectorAll('[data-botellas]').forEach((el) => { el.style.display = bot ? '' : 'none'; });
   const col = botellasColumna();
   document.querySelectorAll('[data-botellas-col]').forEach((el) => { el.style.display = col ? '' : 'none'; });
+  // Copas: solo el botón (y su valor) mientras el admin las tenga activadas
+  for (const t of ['vino', 'champan']) {
+    const on2 = Boolean(config[t] && config[t].activo);
+    document.querySelectorAll(`[data-${t}]`).forEach((el) => { el.style.display = on2 ? '' : 'none'; });
+  }
   // Si quedan botones impares, el último ocupa toda la fila
   const tiles = [...document.querySelectorAll('.tiles .tile')].filter((t) => t.style.display !== 'none');
   tiles.forEach((t, i) => { t.style.gridColumn = tiles.length % 2 === 1 && i === tiles.length - 1 ? '1 / -1' : ''; });
@@ -653,6 +662,11 @@ function pintarAdmin() {
       : `🍾 Ahora mismo la botella de mezcla está DESACTIVADA. En modo automático solo se puede apuntar del ${formatoFecha(b.desde)} al ${formatoFecha(b.hasta)}. Lo ya apuntado sigue contando.`;
   }
 
+  for (const [id, t] of [['copasVino', 'vino'], ['copasChampan', 'champan']]) {
+    const c = $(id);
+    if (c && document.activeElement !== c) c.checked = Boolean(config[t] && config[t].activo);
+  }
+
   const sel = $('ganadorPeriodo');
   const previo = sel.value;
   sel.innerHTML = periodos
@@ -715,6 +729,19 @@ if (IS_ADMIN) {
       msgAdmin('cigarrosMsg', 'Guardado 🚬', 'ok');
     } catch (err) {
       msgAdmin('cigarrosMsg', err.message, 'err');
+    }
+  });
+
+  $('copasSave').addEventListener('click', async () => {
+    try {
+      const data = await llamarAdmin('/api/admin/traketimetro/copas', 'POST', {
+        vino: $('copasVino').checked,
+        champan: $('copasChampan').checked
+      });
+      aplicar(data);
+      msgAdmin('copasMsg', 'Guardado 🥂', 'ok');
+    } catch (err) {
+      msgAdmin('copasMsg', err.message, 'err');
     }
   });
 

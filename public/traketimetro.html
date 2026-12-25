@@ -16,6 +16,8 @@
   <style>
     .tiles .tile:disabled { opacity: .45; cursor: not-allowed; filter: grayscale(.6); }
     .cant-aviso { display: block; margin-top: 6px; font-weight: 800; font-size: 13px; }
+    .field.check-field { display: flex !important; flex-direction: row; align-items: center; justify-content: flex-start; gap: 10px; }
+    .check-field input { width: 22px; height: 22px; accent-color: var(--red); }
     .quien-eres { display: grid; gap: 8px; margin: 0 0 18px; padding: 14px; border: 3px dashed var(--black); }
     .quien-eres small { font-weight: 700; }
     .quien-eres[hidden], #nameAviso[hidden], #editarAviso[hidden] { display: none !important; }
@@ -128,6 +130,14 @@
         <span class="tile-emoji">🌿</span>
         <span>Porro</span>
       </button>
+      <button class="tile" id="tile-vino" type="button" data-vino style="display:none">
+        <span class="tile-emoji">🍷</span>
+        <span>Copa de vino</span>
+      </button>
+      <button class="tile" id="tile-champan" type="button" data-champan style="display:none">
+        <span class="tile-emoji">🥂</span>
+        <span>Copa de champán</span>
+      </button>
       <button class="tile" id="tile-botellas" type="button" data-botellas style="display:none">
         <span class="tile-emoji">🍾</span>
         <span>Botella de mezcla</span>
@@ -213,6 +223,19 @@
     </label>
     <button class="btn submit" id="botellasSave" type="button">Guardar botellas</button>
     <p class="msg" id="botellasMsg" role="status" aria-live="polite"></p>
+
+    <h3 class="admin-sub">🍷🥂 Copas de vino y de champán (fiestas señaladas)</h3>
+    <p class="hint">Valen 0,3 puntos cada una. Solo suman puntos: no salen en las tablas, pero sí en el historial. Cuando están apagadas no se pueden apuntar, y lo ya apuntado sigue contando.</p>
+    <label class="field check-field">
+      <input id="copasVino" type="checkbox">
+      <span>🍷 Copas de vino activadas</span>
+    </label>
+    <label class="field check-field">
+      <input id="copasChampan" type="checkbox">
+      <span>🥂 Copas de champán activadas</span>
+    </label>
+    <button class="btn submit" id="copasSave" type="button">Guardar copas</button>
+    <p class="msg" id="copasMsg" role="status" aria-live="polite"></p>
   </section>
 
   <section class="ranking">
@@ -230,6 +253,8 @@
       <span>🌿 Porro = 3</span>
       <span data-cigarros style="display:none">🚬 Cigarro = 0,2</span>
       <span data-botellas style="display:none">🍾 Botella de mezcla = 9 (solo en el Pilar)</span>
+      <span data-vino style="display:none">🍷 Copa de vino = 0,3</span>
+      <span data-champan style="display:none">🥂 Copa de champán = 0,3</span>
     </p>
 
     <div class="periodo-bar">
@@ -359,6 +384,6 @@
   TRAKETEROS ❤️ · Aquí venimos a disfrutar · 2026
 </footer>
 
-<script src="traketimetro.js?v=18"></script>
+<script src="traketimetro.js?v=19"></script>
 </body>
 </html>

@@ -38,6 +38,7 @@ const TZ = 'Europe/Madrid';
 const METRICAS = {
   puntos:   { titulo: 'Más puntos',       desc: 'Gana quien más puntos tenga en el Traketímetro' },
   cervezas: { titulo: 'Más cervezas',     desc: 'Gana quien más cervezas apunte en el Traketímetro' },
+  jarras:   { titulo: 'Más jarras',       desc: 'Gana quien más jarras apunte en el Traketímetro' },
   cubatas:  { titulo: 'Más cubatas',      desc: 'Gana quien más cubatas apunte en el Traketímetro' },
   chupitos: { titulo: 'Más chupitos',     desc: 'Gana quien más chupitos apunte en el Traketímetro' },
   porros:   { titulo: 'Más porros',       desc: 'Gana quien más porros apunte en el Traketímetro' },
@@ -263,8 +264,7 @@ export function registerTkt365({
     const t = tokenValido(token);
     if (!t) return null;
     const h = hashToken(t);
-    // Un nombre puede estar en varios dispositivos/navegadores (los vinculados con código van en "otros")
-    for (const [id, c] of Object.entries(st.claims)) if (c.hash === h || (Array.isArray(c.otros) && c.otros.includes(h))) return id;
+    for (const [id, c] of Object.entries(st.claims)) if (c.hash === h) return id;
     return null;
   }
 
@@ -469,7 +469,7 @@ export function registerTkt365({
       if (ev.start < hoyStr) continue;
       const cierra = madridMs(ev.start, CIERRE_HORA_EVENTO, 0);
       if (cierra <= ahora) continue;
-      for (const metrica of metricasAuto(['puntos', 'cervezas', 'cubatas', 'chupitos', 'apuntes', 'primero', 'ultimo'])) {
+      for (const metrica of metricasAuto(['puntos', 'cervezas', 'jarras', 'cubatas', 'chupitos', 'apuntes', 'primero', 'ultimo'])) {
         const key = `auto:e:${ev.id}:${metrica}`;
         if (existe(key)) continue;
         if (crearMercadoAuto({ metrica, periodo: { tipo: 'evento', id: ev.id }, cierra, key })) creados++;
@@ -478,7 +478,7 @@ export function registerTkt365({
 
     // Mes siguiente
     const mesSig = mesSiguiente(hoyStr.slice(0, 7));
-    for (const metrica of metricasAuto(['puntos', 'cervezas', 'cubatas', 'chupitos', 'apuntes'])) {
+    for (const metrica of metricasAuto(['puntos', 'cervezas', 'jarras', 'cubatas', 'chupitos', 'apuntes'])) {
       const key = `auto:m:${mesSig}:${metrica}`;
       if (existe(key)) continue;
       if (crearMercadoAuto({ metrica, periodo: { tipo: 'mes', id: mesSig }, cierra: madridMs(mesSig + '-01'), key })) creados++;
@@ -831,38 +831,6 @@ export function registerTkt365({
     st.claims[id] = { hash: hashToken(token), ts: nowMs() };
     save();
     res.json({ ok: true, user: id, name: st.balances[id].name });
-  });
-
-  // ---------- Usar el mismo nombre en otro móvil o navegador ----------
-  // Desde el dispositivo que YA tiene el nombre se pide un código de 6 cifras (10 min);
-  // en el otro dispositivo se mete el código y queda vinculado al mismo nombre.
-  const vinculos = new Map(); // código -> { id, exp }
-  const VINCULO_MS = 10 * 60 * 1000;
-  const MAX_DISPOSITIVOS = 6;
-  api.post('/vincular/codigo', (req, res) => {
-    const id = duenoDe(req.body?.token);
-    if (!id) return res.status(403).json({ error: 'Este dispositivo no tiene nombre todavía.' });
-    const ahora = nowMs();
-    for (const [c, v] of vinculos) if (v.exp < ahora || v.id === id) vinculos.delete(c);
-    let codigo;
-    do { codigo = String(crypto.randomInt(100000, 1000000)); } while (vinculos.has(codigo));
-    vinculos.set(codigo, { id, exp: ahora + VINCULO_MS, intentos: 0 });
-    res.json({ ok: true, codigo, minutos: VINCULO_MS / 60000, name: st.balances[id]?.name || id });
-  });
-  api.post('/vincular', (req, res) => {
-    const token = tokenValido(req.body?.token);
-    if (!token) return res.status(400).json({ error: 'Dispositivo no válido. Recarga la página.' });
-    const propio = duenoDe(token);
-    if (propio) return res.status(409).json({ error: `Este dispositivo ya es ${st.balances[propio]?.name || propio}.` });
-    const codigo = String(req.body?.codigo || '').replace(/\D/g, '');
-    const v = vinculos.get(codigo);
-    if (!v || v.exp < nowMs()) return res.status(404).json({ error: 'Código incorrecto o caducado. Pide uno nuevo desde el móvil donde ya tienes el nombre.' });
-    const c = st.claims[v.id];
-    if (!c) { vinculos.delete(codigo); return res.status(404).json({ error: 'Ese nombre ya no está elegido. Elígelo de la lista.' }); }
-    c.otros = [...(Array.isArray(c.otros) ? c.otros : []), hashToken(token)].slice(-MAX_DISPOSITIVOS);
-    vinculos.delete(codigo);
-    save();
-    res.json({ ok: true, user: v.id, name: st.balances[v.id]?.name || v.id });
   });
 
   api.post('/bets', (req, res) => colocarApuesta(req, res, 'simple'));

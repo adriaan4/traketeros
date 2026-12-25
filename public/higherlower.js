@@ -39,13 +39,15 @@
 
   const TIPOS = {
     cervezas: { emoji: '🍺', nombre: 'cervezas' },
+    jarras: { emoji: '🍻', nombre: 'jarras' },
     cubatas: { emoji: '🍹', nombre: 'cubatas' },
     chupitos: { emoji: '🥃', nombre: 'chupitos' },
     porros: { emoji: '🌿', nombre: 'porros' },
+    botellas: { emoji: '🍾', nombre: 'botellas de mezcla' },
     cigarros: { emoji: '🚬', nombre: 'cigarros' }
   };
   // Tipos que cuentan ahora mismo (el servidor añade 'cigarros' cuando están activados)
-  const tiposActivos = () => ((S.reglas && S.reglas.tipos) || ['cervezas', 'cubatas', 'chupitos', 'porros']).filter((k) => TIPOS[k]);
+  const tiposActivos = () => ((S.reglas && S.reglas.tipos) || ['cervezas', 'jarras', 'cubatas', 'chupitos', 'porros']).filter((k) => TIPOS[k]);
   const listaTipos = (sep) => tiposActivos().map((k) => `${TIPOS[k].emoji} ${TIPOS[k].nombre}`).join(sep);
   const listaNombres = () => { const n = tiposActivos().map((k) => TIPOS[k].nombre); return n.length > 1 ? `${n.slice(0, -1).join(', ')} o ${n[n.length - 1]}` : n.join(''); };
   const MODO_LABEL = { mes: 'Este mes', total: 'Histórico' };
