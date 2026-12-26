@@ -14,7 +14,7 @@
 //   · rangos de fechas, hoy, ayer, semana → el historial con fecha y hora (hora de Madrid)
 // Los puntos se calculan al momento con la misma tabla que el resto de la web
 // (los cigarros cuentan lo que diga TRAKE_PUNTOS, ahora 0,2; jarra 1,5; botella de mezcla 9;
-// copa de vino o de champán 0,3).
+// copa de vino o de champán 1).
 // =====================================================================
 
 const TZ = 'Europe/Madrid';

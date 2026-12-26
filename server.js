@@ -810,7 +810,7 @@ app.delete('/api/admin/photos/past/:id', adminAuth, photosOnly, async (req, res)
 // mientras dura una fecha, lo que se apunta cuenta para el mes Y para esa fecha.
 //
 // Puntuación (oculta, solo sirve para ordenar): botella de mezcla 9, porro 3, cubata 3,
-// chupito 2, jarra 1,5, cerveza 1, copa de vino 0,3, copa de champán 0,3, cigarro 0,2 (los
+// chupito 2, jarra 1,5, cerveza 1, copa de vino 1, copa de champán 1, cigarro 0,2 (los
 // cigarros solo cuentan mientras estén activados). Las botellas de mezcla solo se pueden
 // APUNTAR en Fiestas del Pilar (fechas editables desde admin) y las copas de vino y champán
 // solo cuando el admin las activa (fiestas señaladas); lo apuntado sigue contando después.
@@ -832,7 +832,7 @@ app.delete('/api/admin/photos/past/:id', adminAuth, photosOnly, async (req, res)
 const TRAKE_ORDEN = ['cervezas', 'jarras', 'cubatas', 'chupitos', 'porros', 'vino', 'champan', 'botellas', 'cigarros'];
 const TRAKE_TIPOS = ['cervezas', 'jarras', 'cubatas', 'chupitos', 'porros'];
 const TRAKE_TIPOS_PUNTOS = ['cervezas', 'jarras', 'cubatas', 'chupitos', 'porros', 'vino', 'champan', 'botellas'];
-const TRAKE_PUNTOS = { botellas: 9, porros: 3, cubatas: 3, chupitos: 2, jarras: 1.5, cervezas: 1, vino: 0.3, champan: 0.3, cigarros: 0.2 };
+const TRAKE_PUNTOS = { botellas: 9, porros: 3, cubatas: 3, chupitos: 2, jarras: 1.5, cervezas: 1, vino: 1, champan: 1, cigarros: 0.2 };
 // Copas de vino y de champán: las activa y desactiva el admin cuando quiera (fiestas señaladas).
 // SOLO suman puntos: no tienen columna en ninguna tabla ni entran en juegos ni en la Carta,
 // pero sí salen en el historial.
