@@ -37,6 +37,7 @@
     <a class="header-link" href="traketimetro.html">🍻 Traketímetro</a>
     <a class="header-link" href="tkt365.html">🎰 TKT365</a>
     <a class="header-link" href="salon-fama.html">🏆 Salón de la Fama</a>
+    <a class="header-link" href="premios.html" id="enlacePremios" hidden>🎭 Premios Traketeros</a>
     <a class="header-link" href="calendario.html">📅 Calendario</a>  
     <a class="header-link" href="playlist.html">🎧 Playlist</a>
   </nav>
@@ -167,5 +168,9 @@ David, paga el cupo👨‍🦲👨‍🦲👨‍🦲
 
 <script src="clips.js?v=4"></script>
 <script src="salon.js?v=6"></script>
+<script>
+  // Premios Traketeros: el enlace solo sale si el admin tiene la sección visible
+  fetch('/api/premios/estado', { cache: 'no-store' }).then((r) => r.json()).then((d) => { if (d && d.visible) document.getElementById('enlacePremios').hidden = false; }).catch(() => {});
+</script>
 </body>
 </html>

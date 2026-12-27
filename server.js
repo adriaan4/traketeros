@@ -13,6 +13,7 @@ import { registerAsistente } from './asistente.js';
 import { registerTidal } from './tidal.js';
 import { registerPush } from './push.js';
 import { registerStop } from './stop.js';
+import { registerPremios } from './premios.js';
 
 const app = express();
 
@@ -183,7 +184,8 @@ app.use((req, res, next) => {
   let p;
   try { p = decodeURIComponent(req.path); } catch { return next(); }
   if (p.endsWith('/')) p += 'index.html';
-  if (!p.endsWith('.html') || /^\/admin/i.test(p)) return next();
+  // (en los Premios Traketeros la entrada es su propio telón, sin el splash)
+  if (!p.endsWith('.html') || /^\/admin/i.test(p) || p === '/premios.html') return next();
   const base = path.join(__dirname, 'public');
   const file = path.join(base, p);
   if (!file.startsWith(base + path.sep)) return next();
@@ -2077,6 +2079,9 @@ registerHigherLower({
 
 // ✋ STOP Traketero: multijugador online con árbitro de IA. Mismos jugadores que TKT365 y
 // la foto de la Carta del Salón de la Fama. No toca nada del Traketímetro. Ver stop.js.
+// 🏆 Premios Traketeros: votaciones, ganadores y vídeo de la gala. Ver premios.js.
+registerPremios({ app, adminAuth, cloudinary, cloudinaryOk: CLOUDINARY_OK, dataDir: TRAKE_DATA_DIR });
+
 registerStop({
   app,
   adminAuth,

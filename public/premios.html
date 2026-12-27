@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="description" content="Premios Traketeros: la gala de la peña. Una noche para recordar. Un año para olvidar.">
+  <meta name="theme-color" content="#000000">
+  <title>Premios Traketeros</title>
+  <link rel="icon" href="assets/traketeros.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;900&family=Playfair+Display:ital,wght@0,600;1,500;1,600&family=Inter:wght@400;600;700;800&display=swap">
+  <link rel="stylesheet" href="premios.css?v=1">
+</head>
+<body>
+  <canvas id="particulas" class="pr-particulas" aria-hidden="true"></canvas>
+  <div class="pr-focos" aria-hidden="true"><span></span><span></span></div>
+
+  <header class="pr-cabecera">
+    <a href="/" class="pr-volver" aria-label="Volver a Traketeros"><img src="assets/traketeros.png" alt="" width="44" height="44"> <span>TRAKETEROS</span></a>
+    <nav>
+      <button type="button" class="pr-nav" data-ver="portada">🏆 Gala</button>
+      <button type="button" class="pr-nav" data-ver="salon" id="navSalon" hidden>🏅 Salón de la Fama</button>
+    </nav>
+  </header>
+
+  <!-- Telón que se abre al entrar -->
+  <div class="pr-telon" id="telon" aria-hidden="true">
+    <div class="pr-bambalina"></div>
+    <div class="pr-cortina izq"></div>
+    <div class="pr-cortina der"></div>
+  </div>
+
+  <main id="app" class="pr-main">
+    <!-- PORTADA -->
+    <section class="pr-vista pr-portada" id="vistaPortada">
+      <img class="pr-logo" src="assets/traketeros.png" alt="Traketeros" width="150" height="150">
+      <h1 class="pr-titulo"><span>PREMIOS TRAKETEROS</span><b id="anioTitulo">2026</b></h1>
+      <p class="pr-lema">Una noche para recordar. Un año para olvidar.</p>
+      <div id="portadaAccion"></div>
+    </section>
+
+    <!-- VOTACIONES -->
+    <section class="pr-vista" id="vistaVotar" hidden>
+      <div class="pr-intro-votos">
+        <h2 class="pr-h2">Las votaciones</h2>
+        <p>Ha llegado el momento de recordar todas las barbaridades que hemos hecho este año.</p>
+        <p>Escribe en cada categoría la persona, anécdota o situación que consideres merecedora del premio. Puedes contar lo que pasó con todo lujo de detalles.</p>
+        <p>Si no se te ocurre nada en alguna categoría, déjala en blanco.</p>
+        <p class="pr-sentencia">Aquí no hay amigos. Que gane el peor.</p>
+      </div>
+      <form id="formVotos" autocomplete="off" novalidate>
+        <label class="pr-nombre">
+          <span>Tu nombre o apodo</span>
+          <input id="nombre" type="text" maxlength="40" placeholder="¿Quién eres?" required>
+        </label>
+        <div class="pr-progreso" id="progreso" aria-live="polite">
+          <div class="pr-barra"><i id="barra"></i></div>
+          <span id="progresoTxt">0 de 13 categorías</span>
+          <small id="guardadoTxt"></small>
+        </div>
+        <div id="tarjetas" class="pr-tarjetas"></div>
+        <p class="pr-error" id="errorVotos" role="alert"></p>
+        <button class="pr-boton-oro" id="enviar" type="submit">ENVIAR MIS VOTACIONES</button>
+      </form>
+    </section>
+
+    <!-- CONFIRMACIÓN -->
+    <section class="pr-vista pr-confirmacion" id="vistaOk" hidden>
+      <div class="pr-trofeo-css" aria-hidden="true">🏆</div>
+      <h2 class="pr-titulo-ok">¡VOTACIONES ENVIADAS!</h2>
+      <p>Tus declaraciones han sido registradas y podrán ser utilizadas en tu contra.</p>
+      <p class="pr-lema">Nos vemos en la gala de los Premios Traketeros <span id="anioOk">2026</span>.</p>
+      <a class="pr-boton-oro" href="/">VOLVER A LA PÁGINA PRINCIPAL</a>
+    </section>
+
+    <!-- SALÓN DE LA FAMA -->
+    <section class="pr-vista" id="vistaSalon" hidden>
+      <h2 class="pr-h2">Salón de la Fama Traketeros</h2>
+      <label class="pr-edicion">Edición
+        <select id="selEdicion"></select>
+      </label>
+      <div id="salonVideo"></div>
+      <div id="salon" class="pr-salon"></div>
+    </section>
+  </main>
+
+  <canvas id="confeti" class="pr-confeti" aria-hidden="true"></canvas>
+  <script src="premios.js?v=1" defer></script>
+</body>
+</html>

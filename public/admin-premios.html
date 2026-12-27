@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Admin · Premios Traketeros</title>
+  <link rel="icon" href="assets/traketeros.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;900&family=Playfair+Display:ital,wght@0,600;1,500;1,600&family=Inter:wght@400;600;700;800&display=swap">
+  <link rel="stylesheet" href="premios.css?v=1">
+  <style>
+    body { background: #0b0805; }
+    .ad { max-width: 1180px; margin: 0 auto; padding: 18px 3% 80px; position: relative; z-index: 2; }
+    .ad h1 { font: 900 clamp(24px, 4vw, 36px) var(--tit); color: var(--oro-claro); margin: 0 0 6px; }
+    .ad-tabs { display: flex; gap: 6px; flex-wrap: wrap; margin: 14px 0; position: sticky; top: 0; z-index: 10; background: #0b0805; padding: 8px 0; }
+    .ad-tab { background: #1a1208; color: var(--oro-claro); border: 1px solid #5a3f0a; border-radius: 10px; padding: 10px 14px; font: 800 14px var(--sans); cursor: pointer; }
+    .ad-tab.on { background: linear-gradient(180deg, #ffe08a, #d4a017); color: #2a1a04; }
+    .ad-panel[hidden] { display: none; }
+    .ad-card { background: #140e06; border: 1px solid #4a3308; border-radius: 14px; padding: 16px; margin-bottom: 14px; }
+    .ad-card h2 { font: 900 20px var(--tit); color: var(--oro-claro); margin: 0 0 10px; }
+    .ad-card h3 { font: 800 16px var(--sans); color: var(--oro-claro); margin: 12px 0 8px; }
+    .ad-fila { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .ad-grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+    .ad label { display: grid; gap: 5px; font: 700 13px var(--sans); color: #e9dcbb; }
+    .ad input[type=text], .ad input[type=number], .ad input[type=search], .ad input[type=datetime-local], .ad textarea, .ad select { background: #000; color: #fff; border: 1px solid #6b4a12; border-radius: 9px; padding: 9px 11px; font: 600 15px var(--sans); width: 100%; }
+    .ad textarea { min-height: 90px; resize: vertical; line-height: 1.45; }
+    .ad .chk { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+    .ad .chk input { width: 20px; height: 20px; accent-color: var(--oro); }
+    .b { background: #241a0a; color: var(--oro-claro); border: 1px solid #8a6110; border-radius: 9px; padding: 9px 13px; font: 800 14px var(--sans); cursor: pointer; text-decoration: none; display: inline-block; }
+    .b:hover { background: #33250d; }
+    .b.oro { background: linear-gradient(180deg, #fff6c8, #f5c542 45%, #d4a017 55%, #ffe08a); color: #2a1a04; border-color: #6b4a12; }
+    .b.rojo { background: #3a0a0a; color: #ffb3b3; border-color: #8d1d1d; }
+    .b.grande { font: 900 18px var(--tit); padding: 16px 22px; }
+    .b:disabled { opacity: .5; cursor: not-allowed; }
+    .ad-estados { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); }
+    .ad-estado { display: grid; gap: 4px; text-align: left; padding: 12px; border-radius: 12px; border: 2px solid #3a2808; background: #0e0904; color: #e9dcbb; cursor: pointer; font: 600 13px var(--sans); }
+    .ad-estado b { font: 800 16px var(--sans); color: #fff; }
+    .ad-estado.on { border-color: var(--oro-claro); background: #2a1d07; }
+    .ad-num { font: 900 34px var(--tit); color: var(--oro-claro); }
+    table.ad-t { width: 100%; border-collapse: collapse; font: 500 14px var(--sans); }
+    .ad-t th, .ad-t td { border-bottom: 1px solid #2e2108; padding: 8px 6px; text-align: left; vertical-align: top; }
+    .ad-t th { color: var(--oro-claro); font-weight: 800; }
+    .ad-cats { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+    .ad-cat { background: #1a1208; color: #e9dcbb; border: 1px solid #4a3308; border-radius: 99px; padding: 7px 11px; font: 700 13px var(--sans); cursor: pointer; }
+    .ad-cat.on { background: #d4a017; color: #2a1a04; }
+    .ad-resp { display: grid; grid-template-columns: auto auto 1fr auto; gap: 8px; align-items: start; padding: 10px; border-bottom: 1px solid #2e2108; }
+    .ad-resp .quien { font: 800 13px var(--sans); color: var(--oro-claro); white-space: nowrap; }
+    .ad-resp .txt { white-space: pre-wrap; font: 500 15px/1.45 var(--sans); }
+    .ad-resp .grp { font: 700 11px var(--sans); color: #d4a017; display: block; margin-top: 4px; }
+    .ad-estrella { background: none; border: 0; font-size: 22px; cursor: pointer; filter: grayscale(1) opacity(.5); }
+    .ad-estrella.on { filter: none; }
+    .ad-grupo { border: 1px solid #6b4a12; border-radius: 12px; padding: 10px; margin-bottom: 8px; background: #1a1208; }
+    .ad-grupo summary { cursor: pointer; font: 800 15px var(--sans); color: #fff; }
+    .ad-grupo summary b { color: var(--oro-claro); }
+    .ad-ganador summary { cursor: pointer; display: flex; gap: 10px; align-items: center; font: 800 17px var(--sans); color: #fff; padding: 4px 0; }
+    .ad-ganador summary .ok { margin-left: auto; font-size: 13px; color: #7dd87d; }
+    .ad-ganador summary .no { margin-left: auto; font-size: 13px; color: #d4a017; }
+    .ad-media { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 6px 0; }
+    .ad-media .pieza { position: relative; }
+    .ad-media img, .ad-media video { width: 110px; height: 110px; object-fit: cover; border-radius: 8px; border: 2px solid #6b4a12; background: #000; }
+    .ad-media .x { position: absolute; top: -8px; right: -8px; width: 26px; height: 26px; border-radius: 50%; border: 0; background: #8d1d1d; color: #fff; font-weight: 900; cursor: pointer; }
+    .ad-barra { height: 14px; border-radius: 99px; background: #241a0a; overflow: hidden; margin: 8px 0; }
+    .ad-barra i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, #b8860b, #ffe08a); transition: width .3s; }
+    .ad-msg { font: 700 14px var(--sans); color: var(--oro-claro); min-height: 1.3em; }
+    .ad-msg.err { color: #ff8a8a; }
+    .ad-orden li { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid #2e2108; font: 700 14px var(--sans); }
+    .ad-orden li span { flex: 1; }
+    .ad-orden { list-style: none; padding: 0; margin: 0; counter-reset: o; }
+    .ad-player { background: #000; border: 2px solid #6b4a12; border-radius: 12px; overflow: hidden; }
+    .ad-player canvas { width: 100%; display: block; aspect-ratio: 16/9; }
+    .ad-player .ctrl { display: flex; gap: 8px; align-items: center; padding: 8px; background: #140e06; }
+    .ad-player input[type=range] { flex: 1; accent-color: var(--oro); }
+    .ad-progreso-gen { padding: 14px; border-radius: 12px; background: #0e0904; border: 1px solid #6b4a12; }
+    .ad-progreso-gen b { font: 900 18px var(--tit); color: var(--oro-claro); }
+    .ad small.nota { display: block; color: #bfae86; font: 500 13px/1.4 var(--sans); margin-top: 4px; }
+    @media (max-width: 640px) { .ad-resp { grid-template-columns: auto 1fr auto; } .ad-resp .quien { grid-column: 2; } }
+  </style>
+</head>
+<body>
+  <div class="ad">
+    <div class="ad-fila" style="justify-content:space-between">
+      <h1>🏆 Premios Traketeros · Admin</h1>
+      <div class="ad-fila">
+        <label style="display:flex;gap:6px;align-items:center">Edición <select id="selAnio" style="width:auto"></select></label>
+        <button class="b" id="btnNuevaEdicion" type="button">➕ Nueva edición</button>
+        <a class="b" href="premios.html" target="_blank" rel="noopener">👁️ Ver la página</a>
+      </div>
+    </div>
+    <p class="ad-msg" id="msgGlobal">Cargando… (te pedirá el usuario y la clave de admin)</p>
+
+    <nav class="ad-tabs">
+      <button class="ad-tab on" data-tab="control" type="button">🚦 Control</button>
+      <button class="ad-tab" data-tab="respuestas" type="button">📝 Respuestas</button>
+      <button class="ad-tab" data-tab="ganadores" type="button">👑 Configurar ganadores</button>
+      <button class="ad-tab" data-tab="gala" type="button">🎬 Gala y vídeo</button>
+    </nav>
+
+    <!-- CONTROL -->
+    <section class="ad-panel" id="panel-control">
+      <div class="ad-card">
+        <h2>Estado de los premios</h2>
+        <div class="ad-estados" id="estados"></div>
+        <div class="ad-grid" style="margin-top:12px">
+          <label>Fecha límite de las votaciones (opcional)
+            <input type="datetime-local" id="fechaLimite">
+          </label>
+          <label class="chk"><input type="checkbox" id="visible"> Sección visible en la web</label>
+          <label class="chk"><input type="checkbox" id="publicarVideo"> Publicar el vídeo de la gala en el Salón de la Fama</label>
+        </div>
+        <div class="ad-fila" style="margin-top:10px"><button class="b oro" id="btnGuardarEstado" type="button">💾 Guardar</button><span class="ad-msg" id="msgEstado"></span></div>
+      </div>
+      <div class="ad-card">
+        <h2>Participación</h2>
+        <div class="ad-fila"><span class="ad-num" id="numParticipantes">0</span><span>participantes</span>
+          <span style="flex:1"></span>
+          <a class="b" id="btnCsv" href="#">📥 Descargar en Excel (CSV)</a>
+          <a class="b" id="btnBackup" href="/api/premios/admin/backup">💾 Copia de seguridad</a>
+        </div>
+        <table class="ad-t" style="margin-top:10px"><thead><tr><th>Participante</th><th>Enviado</th><th>Categorías</th><th></th></tr></thead><tbody id="tablaParticipantes"></tbody></table>
+      </div>
+    </section>
+
+    <!-- RESPUESTAS -->
+    <section class="ad-panel" id="panel-respuestas" hidden>
+      <div class="ad-card">
+        <div class="ad-cats" id="catsResp"></div>
+        <div class="ad-fila">
+          <input type="search" id="buscar" placeholder="🔎 Buscar palabras o nombres en todas las respuestas…" style="flex:1;min-width:220px">
+          <label class="chk"><input type="checkbox" id="soloFav"> Solo ⭐</label>
+          <label class="chk"><input type="checkbox" id="ocultarAgrupadas"> Ocultar agrupadas</label>
+        </div>
+      </div>
+      <div class="ad-card">
+        <h2 id="tituloCatResp">Categoría</h2>
+        <h3>📚 Anécdotas agrupadas (ordenadas por menciones)</h3>
+        <div id="grupos"></div>
+        <div class="ad-fila" style="margin:10px 0">
+          <button class="b oro" id="btnAgrupar" type="button">🔗 Agrupar las seleccionadas</button>
+          <span class="ad-msg" id="msgGrupos"></span>
+        </div>
+        <h3>🗒️ Respuestas originales</h3>
+        <div id="respuestas"></div>
+      </div>
+    </section>
+
+    <!-- GANADORES -->
+    <section class="ad-panel" id="panel-ganadores" hidden>
+      <div class="ad-card">
+        <h2>👑 Configurar ganadores</h2>
+        <div class="ad-barra"><i id="barraGanadores"></i></div>
+        <p class="ad-msg" id="progresoGanadores"></p>
+        <small class="nota">Puedes poner varios ganadores ("Sergio y Pablo"), dejar campos vacíos o premiar un acontecimiento sin nombre. Los resultados siguen ocultos hasta que publiques.</small>
+      </div>
+      <div id="listaGanadores"></div>
+    </section>
+
+    <!-- GALA Y VÍDEO -->
+    <section class="ad-panel" id="panel-gala" hidden>
+      <div class="ad-card">
+        <h2>🎥 Vídeo de la gala</h2>
+        <div id="estadoVideo" class="ad-msg"></div>
+        <div class="ad-fila" style="margin:10px 0">
+          <button class="b oro grande" id="btnGenerar" type="button">🎥 GENERAR VÍDEO DE LOS PREMIOS TRAKETEROS</button>
+          <a class="b" id="btnDescargarVideo" href="#" hidden>📥 Descargar vídeo MP4</a>
+        </div>
+        <div class="ad-progreso-gen" id="progresoGen" hidden>
+          <b id="faseGen">Preparando el escenario…</b>
+          <div class="ad-barra"><i id="barraGen"></i></div>
+          <span class="ad-msg" id="detalleGen"></span>
+          <div class="ad-fila"><button class="b rojo" id="btnCancelar" type="button">✖ Cancelar</button></div>
+        </div>
+        <small class="nota">El vídeo se genera en este ordenador (Chrome o Edge): no cierres ni minimices esta pestaña mientras tanto. Cuando termine se descarga y además se guarda en el servidor, para poder bajarlo otra vez cuando quieras. Formato: MP4 Full HD 1920×1080, 30 fps, H.264 + AAC, se reproduce sin Internet desde un USB.</small>
+      </div>
+      <div class="ad-card">
+        <h2>👁️ Vista previa</h2>
+        <div class="ad-player">
+          <canvas id="lienzo" width="1920" height="1080"></canvas>
+          <div class="ctrl">
+            <button class="b" id="btnPlay" type="button">▶</button>
+            <input type="range" id="tiempo" min="0" max="100" step="0.1" value="0">
+            <span class="ad-msg" id="reloj">0:00</span>
+          </div>
+        </div>
+        <div class="ad-fila" style="margin-top:10px">
+          <button class="b oro" id="btnPrevGala" type="button">👁️ Previsualizar gala completa</button>
+          <select id="selPremio" style="width:auto"></select>
+          <button class="b" id="btnPrevPremio" type="button">🎬 Previsualizar premio individual</button>
+          <button class="b" id="btnBajarPremio" type="button">✂️ Descargar premio individual</button>
+        </div>
+        <p class="ad-msg" id="msgPrev"></p>
+      </div>
+      <div class="ad-card">
+        <h2>⚙️ Configuración del vídeo</h2>
+        <div class="ad-grid">
+          <label>Duración base de cada premio (s)<input type="number" id="gDurPremio" min="15" max="120"></label>
+          <label>Duración del suspense / redoble (s)<input type="number" id="gDurSuspense" min="2" max="15"></label>
+          <label>Duración de las transiciones (s)<input type="number" id="gDurTrans" min="1" max="8"></label>
+          <label>Volumen de la música <input type="range" id="gVolMusica" min="0" max="1" step="0.05"></label>
+          <label>Volumen de los efectos <input type="range" id="gVolEfectos" min="0" max="1" step="0.05"></label>
+          <label class="chk"><input type="checkbox" id="gAplausos"> Aplausos y público</label>
+          <label class="chk"><input type="checkbox" id="gLogo"> Logotipo de Traketeros</label>
+        </div>
+        <h3>Textos de la introducción</h3>
+        <div class="ad-grid">
+          <label>Título<input type="text" id="gIntroTitulo" maxlength="120"></label>
+          <label>Año<input type="text" id="gIntroAnio" maxlength="20"></label>
+          <label>Lema<input type="text" id="gIntroLema" maxlength="120"></label>
+        </div>
+        <h3>Textos de despedida (uno por línea; el último sale con el logo)</h3>
+        <textarea id="gFinal"></textarea>
+        <h3>Música de fondo</h3>
+        <div class="ad-media" id="musicaActual"></div>
+        <div class="ad-fila">
+          <label class="b" style="display:inline-block">🎵 Subir mi música (mp3, wav, ogg, m4a)<input type="file" id="subirMusica" accept="audio/*,.mp3,.wav,.ogg,.m4a" hidden></label>
+          <button class="b" id="quitarMusica" type="button">Usar la música original</button>
+        </div>
+        <small class="nota">Por defecto suena una música de ceremonia original generada por la propia web (sin derechos de autor). Si subes la tuya, asegúrate de que tienes derecho a usarla.</small>
+        <h3>Orden de entrega de los premios</h3>
+        <ol class="ad-orden" id="orden"></ol>
+        <div class="ad-fila" style="margin-top:12px"><button class="b oro" id="btnGuardarGala" type="button">💾 Guardar configuración</button><span class="ad-msg" id="msgGala"></span></div>
+      </div>
+    </section>
+  </div>
+  <script src="premios-gala.js?v=1"></script>
+  <script src="admin-premios.js?v=1"></script>
+</body>
+</html>
