@@ -85,7 +85,7 @@
     $('numParticipantes').textContent = e.votos.length;
     $('btnCsv').href = `/api/premios/admin/csv?anio=${anio}`;
     $('tablaParticipantes').innerHTML = e.votos.slice().sort((a, b) => b.ts - a.ts).map((v) => `<tr>
-      <td><b>${esc(v.nombre)}</b>${v.editado ? ' <small>(lo reenvió)</small>' : ''}</td><td>${fechaHora(v.ts)}</td><td>${Object.keys(v.respuestas).length}/13</td>
+      <td><b>${esc(v.nombre)}</b>${v.nEnvios > 1 ? ` <small>(${v.nEnvios} envíos, todo sumado)</small>` : ''}</td><td>${fechaHora(v.ts)}</td><td>${Object.keys(v.respuestas).length}/13</td>
       <td><button class="b rojo" data-borrar="${v.id}" type="button">🗑️ Eliminar</button></td></tr>`).join('') || '<tr><td colspan="4">Todavía no ha votado nadie.</td></tr>';
     $('tablaParticipantes').querySelectorAll('[data-borrar]').forEach((b) => b.addEventListener('click', async () => {
       const v = e.votos.find((x) => x.id === b.dataset.borrar);

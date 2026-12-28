@@ -51,7 +51,7 @@
         <p class="pr-sentencia">Aquí no hay amigos. Que gane el peor.</p>
       </div>
       <form id="formVotos" autocomplete="off" novalidate>
-        <p class="pr-ya-enviado" id="avisoEditar" hidden>✅ Ya enviaste tus votaciones. Aquí tienes lo que mandaste: añade lo que quieras o cambia algo y pulsa «Guardar mis cambios». Se sustituye tu voto anterior, no cuenta dos veces.</p>
+        <p class="pr-ya-enviado" id="avisoEditar" hidden>✅ Ya enviaste tus votaciones. Aquí tienes todo lo que mandaste. Añade lo que quieras y pulsa «Enviar lo nuevo»: se suma a lo anterior y no se borra nada (cuenta como una sola persona).</p>
         <label class="pr-nombre">
           <span>Tu nombre o apodo</span>
           <input id="nombre" type="text" maxlength="40" placeholder="¿Quién eres?" required>
@@ -74,7 +74,7 @@
       <p>Tus declaraciones han sido registradas y podrán ser utilizadas en tu contra.</p>
       <p class="pr-lema">Nos vemos en la gala de los Premios Traketeros <span id="anioOk">2026</span>.</p>
       <a class="pr-boton-oro" href="/">VOLVER A LA PÁGINA PRINCIPAL</a>
-      <button class="pr-boton-sec" id="btnEditarOk" type="button">✏️ Añadir o cambiar mis respuestas</button>
+      <button class="pr-boton-sec" id="btnEditarOk" type="button">✏️ Añadir más respuestas</button>
     </section>
 
     <!-- SALÓN DE LA FAMA -->
@@ -89,6 +89,6 @@
   </main>
 
   <canvas id="confeti" class="pr-confeti" aria-hidden="true"></canvas>
-  <script src="premios.js?v=2" defer></script>
+  <script src="premios.js?v=3" defer></script>
 </body>
 </html>

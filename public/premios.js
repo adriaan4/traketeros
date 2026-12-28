@@ -83,7 +83,7 @@
       const limite = estado.fechaLimite ? `<p class="pr-lema" style="font-size:16px">Las votaciones se cierran el ${new Date(estado.fechaLimite).toLocaleString('es-ES', { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })}.</p>` : '';
       const env = yaEnviado();
       caja.innerHTML = env
-        ? `<p class="pr-ya-enviado">✅ Ya enviaste tus votaciones como <b>${esc(env.nombre)}</b>. Puedes volver a entrar para añadir más o cambiar lo que quieras.</p><button class="pr-boton-oro" id="btnParticipar" type="button">AÑADIR O CAMBIAR MIS VOTACIONES</button>${limite}`
+        ? `<p class="pr-ya-enviado">✅ Ya enviaste tus votaciones como <b>${esc(env.nombre)}</b>. Puedes volver a entrar para añadir más: se suma a lo que ya mandaste, no se borra nada.</p><button class="pr-boton-oro" id="btnParticipar" type="button">AÑADIR MÁS VOTACIONES</button>${limite}`
         : `<button class="pr-boton-oro" id="btnParticipar" type="button">PARTICIPAR EN LAS VOTACIONES</button>${limite}`;
       $('btnParticipar').addEventListener('click', () => { pintarFormulario(); ver('votar'); });
     } else if (e === 'cerradas') {
@@ -110,7 +110,7 @@
     $('nombre').value = b.nombre || store.get('trake-name') || '';
     const env = yaEnviado();
     $('avisoEditar').hidden = !env;
-    $('enviar').textContent = env ? 'GUARDAR MIS CAMBIOS' : 'ENVIAR MIS VOTACIONES';
+    $('enviar').textContent = env ? 'ENVIAR LO NUEVO' : 'ENVIAR MIS VOTACIONES';
     $('tarjetas').innerHTML = estado.categorias.map((c) => `
       <article class="pr-tarjeta" data-cat="${c.id}">
         <header><span class="emo">${c.emoji}</span><h3><small>${String(c.n).padStart(2, '0')}.</small>${esc(c.titulo)}</h3><p>${esc(c.desc)}</p></header>
@@ -160,7 +160,9 @@
       const res = await fetch('/api/premios/votar', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...r, envio, dispositivo }) });
       const d = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(d.error || 'No se han podido enviar. Inténtalo otra vez.');
-      store.set(claveEnviado(), JSON.stringify({ nombre: r.nombre, respuestas: r.respuestas, ts: Date.now() }));
+      // Lo que guarda el servidor (lo de antes + lo nuevo), para que al volver vea todo
+      store.set(claveEnviado(), JSON.stringify({ nombre: r.nombre, respuestas: d.respuestas || r.respuestas, ts: Date.now() }));
+      if (d.respuestas) document.querySelectorAll('#tarjetas textarea').forEach((t) => { t.value = d.respuestas[t.dataset.cat] || ''; });
       store.del(claveBorrador());
       $('avisoEditar').hidden = false;
       pintarPortada();
@@ -171,7 +173,7 @@
       err.textContent = e.message.includes('fetch') ? 'Sin conexión. Tus respuestas siguen guardadas: inténtalo otra vez.' : e.message;
     } finally {
       enviando = false;
-      btn.disabled = false; btn.textContent = yaEnviado() ? 'GUARDAR MIS CAMBIOS' : 'ENVIAR MIS VOTACIONES';
+      btn.disabled = false; btn.textContent = yaEnviado() ? 'ENVIAR LO NUEVO' : 'ENVIAR MIS VOTACIONES';
     }
   });
 

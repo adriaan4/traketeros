@@ -278,14 +278,25 @@ export function registerPremios({ app, adminAuth, cloudinary, cloudinaryOk, data
     const lista = (ipVotos.get(ip) || []).filter((t) => ahora - t < 3600e3);
     if (lista.length >= 20) return err(res, 429, 'Demasiados envíos seguidos. Espera un rato.');
     lista.push(ahora); ipVotos.set(ip, lista);
-    // El mismo móvil que vuelve a enviar: se actualizan sus votaciones (no se duplican)
+    // El mismo móvil que vuelve a enviar: se SUMA a lo que ya tenía, nunca se borra nada.
+    // Por categoría: si lo nuevo ya incluye lo anterior (lo amplió), se queda lo nuevo;
+    // si es otra cosa distinta, se guardan las dos. Cada envío queda además en «envios».
     const previo = dispositivo ? e.votos.find((v) => v.dispositivo === dispositivo) : null;
     if (previo) {
-      Object.assign(previo, { nombre, respuestas, envio, ts: ahora, editado: true });
+      const norm = (t) => t.replace(/\s+/g, ' ').trim().toLowerCase();
+      const juntas = { ...previo.respuestas };
+      for (const [c, nuevo] of Object.entries(respuestas)) {
+        const viejo = juntas[c];
+        if (!viejo || norm(nuevo).includes(norm(viejo))) juntas[c] = nuevo;
+        else if (!norm(viejo).includes(norm(nuevo))) juntas[c] = limpio(`${viejo}\n\n➕ ${nuevo}`, MAX_RESPUESTA * 3);
+      }
+      if (!Array.isArray(previo.envios)) previo.envios = [{ ts: previo.ts, nombre: previo.nombre, respuestas: previo.respuestas }];
+      previo.envios.push({ ts: ahora, nombre, respuestas });
+      Object.assign(previo, { nombre, respuestas: juntas, envio, ts: ahora, editado: true });
       guardar();
-      return res.json({ ok: true, actualizado: true });
+      return res.json({ ok: true, actualizado: true, respuestas: juntas });
     }
-    e.votos.push({ id: crypto.randomBytes(6).toString('hex'), nombre, respuestas, envio, dispositivo, ip, ts: ahora });
+    e.votos.push({ id: crypto.randomBytes(6).toString('hex'), nombre, respuestas, envio, dispositivo, ip, ts: ahora, envios: [{ ts: ahora, nombre, respuestas }] });
     guardar();
     res.json({ ok: true });
   }));
@@ -349,7 +360,7 @@ export function registerPremios({ app, adminAuth, cloudinary, cloudinaryOk, data
     for (const id of usados) if (st.media[id]) { const m = st.media[id]; media[id] = { id, tipo: m.tipo, nombre: m.nombre, size: m.size, url: `${base}/media/${id}`, respaldo: Boolean(m.cloud) }; }
     return {
       ok: true, categorias: PREMIOS_CATEGORIAS, ediciones: Object.keys(st.ediciones).map(Number).sort(), actual: st.actual,
-      edicion: { ...e, estadoEfectivo: estadoEfectivo(e), votos: e.votos.map(({ ip, dispositivo, ...v }) => v) },
+      edicion: { ...e, estadoEfectivo: estadoEfectivo(e), votos: e.votos.map(({ ip, dispositivo, envios, ...v }) => ({ ...v, nEnvios: Array.isArray(envios) ? envios.length : 1 })) },
       media,
       video: e.video ? { ...e.video, url: `${base}/video/${e.anio}.mp4` } : null
     };
