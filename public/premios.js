@@ -14,6 +14,9 @@
 
   let estado = null;
   const claveBorrador = () => `premios-borrador-${estado.anio}`;
+  // Copia de lo ya enviado: si vuelve, ve sus respuestas y puede añadir o cambiar (el servidor sustituye su voto, no lo duplica)
+  const claveEnviado = () => `premios-enviado-${estado.anio}`;
+  const yaEnviado = () => { try { return JSON.parse(store.get(claveEnviado()) || 'null'); } catch { return null; } };
 
   // ---------- telón de entrada ----------
   requestAnimationFrame(() => setTimeout(() => {
@@ -78,7 +81,10 @@
     const e = estado.estado;
     if (e === 'abiertas') {
       const limite = estado.fechaLimite ? `<p class="pr-lema" style="font-size:16px">Las votaciones se cierran el ${new Date(estado.fechaLimite).toLocaleString('es-ES', { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })}.</p>` : '';
-      caja.innerHTML = `<button class="pr-boton-oro" id="btnParticipar" type="button">PARTICIPAR EN LAS VOTACIONES</button>${limite}`;
+      const env = yaEnviado();
+      caja.innerHTML = env
+        ? `<p class="pr-ya-enviado">✅ Ya enviaste tus votaciones como <b>${esc(env.nombre)}</b>. Puedes volver a entrar para añadir más o cambiar lo que quieras.</p><button class="pr-boton-oro" id="btnParticipar" type="button">AÑADIR O CAMBIAR MIS VOTACIONES</button>${limite}`
+        : `<button class="pr-boton-oro" id="btnParticipar" type="button">PARTICIPAR EN LAS VOTACIONES</button>${limite}`;
       $('btnParticipar').addEventListener('click', () => { pintarFormulario(); ver('votar'); });
     } else if (e === 'cerradas') {
       caja.innerHTML = '<p class="pr-aviso">Las votaciones han finalizado. El jurado está deliberando.</p>';
@@ -92,12 +98,19 @@
 
   // ---------- formulario ----------
   let pintado = false;
-  function leerBorrador() { try { return JSON.parse(store.get(claveBorrador()) || '{}'); } catch { return {}; } }
+  function leerBorrador() {
+    try { const b = JSON.parse(store.get(claveBorrador()) || 'null'); if (b) return b; } catch { /* nada */ }
+    const env = yaEnviado();
+    return env ? { nombre: env.nombre, respuestas: env.respuestas, envio: null } : {};
+  }
   function pintarFormulario() {
     if (pintado) return;
     pintado = true;
     const b = leerBorrador();
     $('nombre').value = b.nombre || store.get('trake-name') || '';
+    const env = yaEnviado();
+    $('avisoEditar').hidden = !env;
+    $('enviar').textContent = env ? 'GUARDAR MIS CAMBIOS' : 'ENVIAR MIS VOTACIONES';
     $('tarjetas').innerHTML = estado.categorias.map((c) => `
       <article class="pr-tarjeta" data-cat="${c.id}">
         <header><span class="emo">${c.emoji}</span><h3><small>${String(c.n).padStart(2, '0')}.</small>${esc(c.titulo)}</h3><p>${esc(c.desc)}</p></header>
@@ -147,7 +160,10 @@
       const res = await fetch('/api/premios/votar', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...r, envio, dispositivo }) });
       const d = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(d.error || 'No se han podido enviar. Inténtalo otra vez.');
+      store.set(claveEnviado(), JSON.stringify({ nombre: r.nombre, respuestas: r.respuestas, ts: Date.now() }));
       store.del(claveBorrador());
+      $('avisoEditar').hidden = false;
+      pintarPortada();
       store.set('trake-name', r.nombre);
       ver('ok');
       confeti();
@@ -155,9 +171,11 @@
       err.textContent = e.message.includes('fetch') ? 'Sin conexión. Tus respuestas siguen guardadas: inténtalo otra vez.' : e.message;
     } finally {
       enviando = false;
-      btn.disabled = false; btn.textContent = 'ENVIAR MIS VOTACIONES';
+      btn.disabled = false; btn.textContent = yaEnviado() ? 'GUARDAR MIS CAMBIOS' : 'ENVIAR MIS VOTACIONES';
     }
   });
+
+  $('btnEditarOk').addEventListener('click', () => { pintarFormulario(); ver('votar'); });
 
   // ---------- Salón de la Fama ----------
   async function cargarSalon(anio) {

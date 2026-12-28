@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;900&family=Playfair+Display:ital,wght@0,600;1,500;1,600&family=Inter:wght@400;600;700;800&display=swap">
-  <link rel="stylesheet" href="premios.css?v=2">
+  <link rel="stylesheet" href="premios.css?v=3">
 </head>
 <body>
   <canvas id="particulas" class="pr-particulas" aria-hidden="true"></canvas>
@@ -51,6 +51,7 @@
         <p class="pr-sentencia">Aquí no hay amigos. Que gane el peor.</p>
       </div>
       <form id="formVotos" autocomplete="off" novalidate>
+        <p class="pr-ya-enviado" id="avisoEditar" hidden>✅ Ya enviaste tus votaciones. Aquí tienes lo que mandaste: añade lo que quieras o cambia algo y pulsa «Guardar mis cambios». Se sustituye tu voto anterior, no cuenta dos veces.</p>
         <label class="pr-nombre">
           <span>Tu nombre o apodo</span>
           <input id="nombre" type="text" maxlength="40" placeholder="¿Quién eres?" required>
@@ -73,6 +74,7 @@
       <p>Tus declaraciones han sido registradas y podrán ser utilizadas en tu contra.</p>
       <p class="pr-lema">Nos vemos en la gala de los Premios Traketeros <span id="anioOk">2026</span>.</p>
       <a class="pr-boton-oro" href="/">VOLVER A LA PÁGINA PRINCIPAL</a>
+      <button class="pr-boton-sec" id="btnEditarOk" type="button">✏️ Añadir o cambiar mis respuestas</button>
     </section>
 
     <!-- SALÓN DE LA FAMA -->
@@ -87,6 +89,6 @@
   </main>
 
   <canvas id="confeti" class="pr-confeti" aria-hidden="true"></canvas>
-  <script src="premios.js?v=1" defer></script>
+  <script src="premios.js?v=2" defer></script>
 </body>
 </html>
